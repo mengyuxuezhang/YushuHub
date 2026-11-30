@@ -27,16 +27,19 @@ const filteredPlans = computed(() => props.group !== 'text' || provider.value ==
 const loading = ref(false), saving = ref(false), error = ref(''), drawer = ref(false)
 const form = reactive<{ sourcePlanId: string; capabilityId: string; status: 'draft' | 'enabled'; consumptionMultiplier: number; components: PricingComponent[] }>({ sourcePlanId: '', capabilityId: '', status: 'enabled', consumptionMultiplier: 1, components: [] })
 const meta = computed(() => labels[props.group])
-const availableCapabilities = computed(() => capabilities.value.filter(item => (props.group !== 'text' || provider.value === 'all' || item.providerId === provider.value) && !plans.value.some(plan => plan.capabilityId === item.id) && item.status === 'enabled' && (!meta.value.tasks.length || meta.value.tasks.includes(item.taskType))))
+const isLikeAdmin = (item?: ModelCapability) => Boolean(item?.isSystem && item.protocolAdapter.startsWith('likeadmin.'))
+const availableCapabilities = computed(() => capabilities.value.filter(item => (props.group !== 'video' || isLikeAdmin(item)) && (props.group !== 'text' || provider.value === 'all' || item.providerId === provider.value) && !plans.value.some(plan => plan.capabilityId === item.id) && item.status === 'enabled' && (!meta.value.tasks.length || meta.value.tasks.includes(item.taskType))))
 const drawerCapabilities = computed(() => form.sourcePlanId ? capabilities.value : availableCapabilities.value)
 const selectedCapability = computed(() => capabilities.value.find(item => item.id === form.capabilityId))
 const enabledCount = computed(() => filteredPlans.value.filter(item => item.status === 'enabled').length)
-const isComingSoon = computed(() => props.group === 'video' || props.group === 'vector')
+const isComingSoon = computed(() => props.group === 'vector')
 
 function component(meter: PricingMeter, phase: PricingComponent['phase'] = 'usage', unitSize = 1, dimensions: Record<string, string> = {}): PricingComponent {
   return { meter, phase, unitSize, minimumUnits: 0, rounding: 'none', dimensions, costAmount: 0, costCurrency: 'CNY', salePoints: 0, pricingCardId: '', salePriceCny: 0, status: 'enabled' }
 }
-function defaults(task = ''): PricingComponent[] {
+function defaults(capability?: ModelCapability): PricingComponent[] {
+  const task = capability?.taskType || ''
+  if (isLikeAdmin(capability)) return [component('request', 'request')]
   if (['chat', 'web_search'].includes(task)) return [component('input_tokens', 'usage', 1_000_000), component('cached_tokens', 'usage', 1_000_000), component('output_tokens', 'usage', 1_000_000)]
   if (task === 'rerank') return [component('input_tokens', 'usage', 1_000_000)]
   if (task.startsWith('image_')) return [component('request', 'request')]
@@ -47,11 +50,12 @@ function defaults(task = ''): PricingComponent[] {
   return [component('request', 'request')]
 }
 async function load() { if (isComingSoon.value) { plans.value = []; capabilities.value = []; return }; loading.value = true; error.value = ''; try { [plans.value, capabilities.value, providers.value, membershipOptions.value] = await Promise.all([api.listPricingPlans(props.group), api.listModelCapabilities(), props.group === 'text' ? listModelProviders() : Promise.resolve([]), api.listMembershipPricingOptions()]); if (provider.value !== 'all' && !providerNav.value.some(item => item.id === provider.value)) provider.value = 'all' } catch (e) { error.value = e instanceof Error ? e.message : String(e) } finally { loading.value = false } }
-function openCreate() { form.sourcePlanId = ''; form.capabilityId = availableCapabilities.value[0]?.id || ''; form.status = 'enabled'; form.consumptionMultiplier = 1; form.components = defaults(availableCapabilities.value[0]?.taskType); drawer.value = true }
+function openCreate() { form.sourcePlanId = ''; form.capabilityId = availableCapabilities.value[0]?.id || ''; form.status = 'enabled'; form.consumptionMultiplier = 1; form.components = defaults(availableCapabilities.value[0]); drawer.value = true }
 function edit(plan: PricingPlan) { form.sourcePlanId = plan.id; form.capabilityId = plan.capabilityId; form.status = plan.status === 'draft' ? 'draft' : 'enabled'; form.consumptionMultiplier = plan.consumptionMultiplier ?? 1; form.components = plan.components.filter(item => !(plan.taskType.startsWith('image_') && item.meter === 'additional_input_images')).map(item => ({ ...item, dimensions: { ...item.dimensions } })); drawer.value = true }
 function addComponent() { form.components.push(component('request', 'request')) }
 function removeComponent(index: number) { form.components.splice(index, 1) }
 const meterOptions = computed(() => {
+  if (isLikeAdmin(selectedCapability.value)) return ['request'] as PricingMeter[]
   const task = selectedCapability.value?.taskType || ''
   const allowed: Record<string, PricingMeter[]> = { chat: ['request','input_tokens','cached_tokens','output_tokens'], web_search: ['request','input_tokens','cached_tokens','output_tokens'], rerank: ['request','input_tokens'], image_generation: ['request','image','input_tokens','output_tokens','cached_tokens'], image_edit: ['request','image','input_tokens','output_tokens','cached_tokens'], speech_synthesis: ['request','billable_characters','audio_seconds','resource_activation'], speech_recognition: ['request','audio_seconds'], video_generation: ['request','video_seconds'], embedding: ['request','input_tokens','vector_inputs'] }
   return allowed[task] || ['request']
@@ -70,7 +74,7 @@ async function save() { if (!selectedCapability.value || !form.components.length
 async function toggle(plan: PricingPlan) { await api.setPricingPlanStatus(plan.id, plan.status === 'enabled' ? 'disabled' : 'enabled'); await load() }
 function protectedPlan(plan: PricingPlan) { return plan.isProtected }
 async function remove(plan: PricingPlan) { if (protectedPlan(plan)) { feedback.notify('系统内置或中心托管方案不可删除，可直接编辑报价', 'warning'); return }; const accepted = await feedback.confirm({ title: `永久删除 ${plan.displayName} 计费方案？`, message: '删除后无法恢复，历史计费记录仍保留原价格快照。', confirmText: '永久删除', tone: 'danger' }); if (!accepted) return; try { await api.deletePricingPlan(plan.id); await load(); feedback.notify('计费方案已删除', 'success') } catch (e) { feedback.notify(e instanceof Error ? e.message : String(e), 'error') } }
-watch(() => form.capabilityId, value => { const task = capabilities.value.find(item => item.id === value)?.taskType; if (drawer.value && !form.sourcePlanId && task) form.components = defaults(task) })
+watch(() => form.capabilityId, value => { const capability = capabilities.value.find(item => item.id === value); if (drawer.value && !form.sourcePlanId && capability) form.components = defaults(capability) })
 watch(() => props.group, () => { provider.value = 'all'; load() })
 onMounted(load)
 </script>
@@ -78,7 +82,7 @@ onMounted(load)
 <template><section class="management-page pricing-center">
   <header class="page-heading management-heading"><div><span class="eyebrow">统一计费中心</span><h1>{{ meta.title }}</h1><p>{{ meta.description }}</p></div><div v-if="!isComingSoon" class="heading-actions"><button class="secondary-button" :disabled="loading" @click="load"><RefreshCw :size="16" :class="{ spinning: loading }" />刷新</button><button class="primary-button" :disabled="!availableCapabilities.length" @click="openCreate"><Plus :size="17" />新建方案</button></div></header>
   <div v-if="error" class="inline-alert error-alert">{{ error }}</div>
-  <div v-if="isComingSoon" class="panel-card coming-soon"><span class="entity-avatar"><CircleDollarSign :size="22" /></span><h2>功能开发中</h2><p>{{ group === 'video' ? '视频模型调用和计费将在厂商协议接入完成后开放。' : '向量与重排模型将在统一调用链完成后开放。' }}</p><small>当前页面不接受配置，避免产生无法执行的计费方案。</small></div>
+  <div v-if="isComingSoon" class="panel-card coming-soon"><span class="entity-avatar"><CircleDollarSign :size="22" /></span><h2>功能开发中</h2><p>向量与重排模型将在统一调用链完成后开放。</p><small>当前页面不接受配置，避免产生无法执行的计费方案。</small></div>
   <template v-else><div :class="{ 'key-pool-workspace': group === 'text' }">
     <nav v-if="group === 'text'" class="key-provider-nav panel-card" aria-label="按服务商筛选计费方案">
       <div class="key-provider-nav-heading"><strong>服务商</strong><span>{{ providerNav.length }}</span></div>

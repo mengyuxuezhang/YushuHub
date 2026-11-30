@@ -4,13 +4,13 @@ import path from 'node:path'
 import { createLikeAdminMediaProvider, readLikeAdminMediaConfig } from './likeadmin-media.mjs'
 import { BufferSource, Input, MP3, WAVE } from 'mediabunny'
 import { mediaFailure } from '../repositories/likeadmin-media.mjs'
+import { legacyLikeAdminKeyScope } from './likeadmin-models.mjs'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const outputHost = 'oss.gpu.likeadmin.cn'
 const maxSpeech = 20 * 1024 * 1024
 const maxAvatar = 40 * 1024 * 1024
 const hash = x => createHash('sha256').update(x).digest('hex')
-const scope = organizationId => `likeadmin-media:${organizationId}`
 const status = row => ({ id: row.id, state: row.state, points: Number(row.points), errorCode: row.error_code || '', audioAssetId: row.audio_asset_id })
 const userOf = row => ({ id: row.user_id, organizationId: row.organization_id })
 const quote = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1_000_000 && Number(value.toFixed(6)) === value
@@ -63,32 +63,15 @@ export class ManagedLikeAdminMedia {
     this.download = download
   }
 
-  settingsView(row) {
-    return { enabled: Boolean(row?.enabled), configured: Boolean(row?.secret_ciphertext),
-      clone: Number(row?.clone_points ?? 0), speech: Number(row?.speech_points ?? 0), avatar: Number(row?.avatar_points ?? 0) }
-  }
-
-  async settings(user) {
-    return this.settingsView(await this.repository.settings(user.organizationId))
-  }
-
-  async configure(user, input) {
-    if (typeof input?.enabled !== 'boolean' || ![input.clone,input.speech,input.avatar].every(quote) ||
-      (input.key !== undefined && (typeof input.key !== 'string' || (input.key && !/^sk-[A-Za-z0-9_-]{8,250}$/.test(input.key))))) throw mediaFailure('LIKEADMIN_CONFIG_INVALID',400)
-    const current = await this.repository.settings(user.organizationId)
-    if (input.enabled && !input.key && !current?.secret_ciphertext) throw mediaFailure('LIKEADMIN_KEY_REQUIRED',400)
-    const ciphertext = input.key ? await this.vault.seal(input.key,scope(user.organizationId)) : ''
-    return this.settingsView(await this.repository.saveSettings(user.organizationId,{...input,ciphertext}))
-  }
-
   async clientStatus(user) {
-    const { enabled, configured, ...prices } = await this.settings(user)
-    if (!enabled || !configured) return { mode:'disabled',voices:[] }
+    const config = await this.repository.configuration(user.organizationId)
+    if (!config) return { mode:'disabled',voices:[] }
+    const prices = Object.fromEntries(Object.entries(config.quotes).map(([kind, quote]) => [kind, quote.points]))
     return { mode:'live', voices:await this.repository.voices(user), prices }
   }
 
   async provider(row) {
-    const apiKey = await this.vault.unseal(row.secret_ciphertext,scope(row.organization_id))
+    const apiKey = await this.vault.unseal(row.secret_ciphertext,row.credential_account_id || legacyLikeAdminKeyScope(row.organization_id))
     return this.providerFactory(readLikeAdminMediaConfig({ LIKEADMIN_MEDIA_API_KEY:apiKey }))
   }
 

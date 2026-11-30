@@ -1,6 +1,6 @@
 export type RecordStatus = 'enabled' | 'disabled'
 
-export interface ModelProvider { id: string; name: string; protocol: string; baseUrl: string; status: RecordStatus; isDefault: boolean; timeoutMs: number; sortOrder: number; notes: string; keyMode?: 'pool' | 'single_voice'; keyCount?: number; modelCount?: number; isSystem?: boolean; updatedAt?: string }
+export interface ModelProvider { id: string; name: string; protocol: string; baseUrl: string; status: RecordStatus; isDefault: boolean; timeoutMs: number; sortOrder: number; notes: string; keyMode?: 'pool' | 'single_voice' | 'single_media'; keyCount?: number; modelCount?: number; isSystem?: boolean; updatedAt?: string }
 export interface ModelProviderKey { id: string; providerId: string; providerModelId?: string; modelId?: string; modelName?: string; upstreamAccountId: string; upstreamAccountName?: string; keyPreview: string; status: RecordStatus; weight: number; lastUsedAt?: string; successCount: number; failureCount: number; lastError?: string; notes: string; updatedAt?: string }
 export interface ModelUpstreamAccount { id: string; providerId: string; providerName: string; name: string; region: string; status: RecordStatus; notes: string; keyCount: number; activeKeyCount: number; resourceCount: number; pendingTaskCount: number; updatedAt?: string }
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'

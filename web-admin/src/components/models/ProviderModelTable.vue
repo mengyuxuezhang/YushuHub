@@ -8,6 +8,7 @@ defineEmits<{ edit: [item: ProviderModel]; disable: [item: ProviderModel]; enabl
 
 const CAPABILITY_LABEL: Readonly<Record<string, string>> = {
   text: '文本', vision: '识图', tool_calls: '工具', tools: '工具', tool: '工具', reasoning: '推理', reason: '推理', think: '推理',
+  voice_cloning: '音色克隆', speech_synthesis: '语音合成', video_generation: '视频生成',
   image_generation: '图片生成', image: '图片生成', search: '搜索', audio: '音频', video: '视频', multimodal: '多模态',
 }
 function capabilityLabel(key: string): string { return CAPABILITY_LABEL[key] || String(key || '').trim().slice(0, 16) }
@@ -41,10 +42,10 @@ function capabilities(item: ProviderModel): string[] { return (Array.isArray(ite
           <td><span class="date-cell">{{ item.updatedAt ? new Date(item.updatedAt).toLocaleString('zh-CN') : '—' }}</span></td>
           <td class="action-column">
             <div class="row-actions">
-              <button v-if="canWrite" class="text-button" @click="$emit('edit', item)">编辑</button>
-              <button v-if="canWrite && item.status !== 'disabled'" class="text-button" @click="$emit('disable', item)">停用</button>
+              <button v-if="canWrite && !item.providerId.startsWith('system-likeadmin-')" class="text-button" @click="$emit('edit', item)">编辑</button>
+              <button v-if="canWrite && !item.isSystem && item.status !== 'disabled'" class="text-button" @click="$emit('disable', item)">停用</button>
               <button v-if="canWrite && item.status === 'disabled'" class="text-button" @click="$emit('enable', item)">启用</button>
-              <button v-if="canWrite" class="icon-danger" title="永久删除" @click="$emit('remove', item)"><Trash2 :size="16" /></button>
+              <button v-if="canWrite && !item.isSystem" class="icon-danger" title="永久删除" @click="$emit('remove', item)"><Trash2 :size="16" /></button>
             </div>
           </td>
         </tr>

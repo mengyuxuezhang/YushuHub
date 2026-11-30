@@ -12,6 +12,14 @@ import { registerDigitalHumanMediaRoutes } from '../routes/digital-human-media.m
 import { setAuthDependencies } from '../middleware/auth.mjs'
 import { ModelCredentialVault } from './model-credentials.mjs'
 import { ManagedLikeAdminMedia } from './managed-likeadmin-media.mjs'
+import { ModelCapabilityService } from './model-capability-service.mjs'
+import { PricingPlanService } from './pricing-plans.mjs'
+import { PricingPlanRepository } from '../repositories/pricing-plans.mjs'
+import { seedBuiltinLikeAdmin } from './builtin-model-seeding.mjs'
+import { likeAdminProviderId, legacyLikeAdminKeyScope } from './likeadmin-models.mjs'
+import { migrateLikeAdminConfiguration } from './likeadmin-config-migration.mjs'
+import { saveModelProviderKey } from './model-provider-keys.mjs'
+import { BUILTIN_PROTOCOLS, ProtocolManifestRegistry } from './model-invoke/protocol-manifest.mjs'
 
 test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and task restart', {
   skip: !process.env.TEST_LIKEADMIN_MYSQL_URL,
@@ -32,17 +40,31 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     })
     await initLikeAdminMediaSchema(pool)
     await initLikeAdminMediaSchema(pool)
-    const [[org]] = await pool.query('SELECT id FROM ai_organizations LIMIT 1')
+    const [[org]] = await pool.query('SELECT id,legacy_owner_user_id FROM ai_organizations LIMIT 1')
+    await seedBuiltinLikeAdmin(pool, org.id)
+    await seedBuiltinLikeAdmin(pool, org.id)
+    const provider = { id: likeAdminProviderId(org.id), organizationId: org.id }
+    const vault = new ModelCredentialVault(path.join(workspace,'vault.key'))
+    const previewSecret = key => key.slice(0, 4) + '…'
+    const keyDeps = { db: () => pool, findModelProviderById: async () => provider,
+      assertModelServiceRecordInScope: () => {}, voiceCredentialVault: vault, previewSecret,
+      normalizeRecordStatus: status => status || 'enabled', normalizePositiveInt: value => value || 1 }
+    const saveKey = input => saveModelProviderKey(keyDeps, provider.id, input, { id:org.legacy_owner_user_id || 'op' }, { organizationId:org.id })
+    const capabilityService = new ModelCapabilityService(pool, new ProtocolManifestRegistry(BUILTIN_PROTOCOLS))
+    const capabilities = await capabilityService.list({ organizationId:org.id })
+    assert.equal(capabilities.length, 3)
+    assert.equal(new Set(capabilities.map(item => item.upstreamAccountId)).size, 1)
+    const pricingRepository = new PricingPlanRepository(pool)
+    const pricing = new PricingPlanService(pricingRepository, { membershipCards: {
+      findPackage:async () => ({ id:'qa-card', name:'Fixture', status:'enabled', unitPriceCny:1, package:{ name:'Fixture',price:100,bonusPoints:100 } }),
+    } })
     const alice = {id:'alice',organizationId:org.id,status:'enabled'}
     const second = {id:'bob',organizationId:org.id,status:'enabled'}
     for (const user of [alice,second]) await pool.query(
       'INSERT INTO ai_end_users (id,organization_id,username,display_name,password_hash,credit_balance) VALUES (?,?,?,?,?,?)',
       [user.id,user.organizationId,user.id,user.id,'fixture',100])
     const balance = async () => Number((await pool.query("SELECT credit_balance FROM ai_end_users WHERE id='alice'"))[0][0].credit_balance)
-    let adminPermissions = ['model_keys.manage','pricing_rules.manage']
     setAuthDependencies({
-      getUserBySession:async req=>req.get('x-test-admin') ? {id:'op',role:'agent',organizationContext:{organizationId:org.id}} : null,
-      getEffectivePermissionKeys:async()=>adminPermissions, permissionByKey:key=>({name:key}),
       getEndUserByToken:async token=>token==='alice'?alice:token==='bob'?second:null,
     })
     const sampleImage = Buffer.from('89504e470d0a1a0a000000','hex')
@@ -61,7 +83,7 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     let cloneCalls = 0
     const newService = () => new ManagedLikeAdminMedia({
       repository:new LikeAdminMediaRepository(pool),
-      vault:new ModelCredentialVault(path.join(workspace,'vault.key')),
+      vault,
       artifactRoot:path.join(workspace,'artifacts'),
       providerFactory:({apiKey})=>{
         assert.equal(apiKey,'sk-fixture-likeadmin')
@@ -93,17 +115,37 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
       assert.equal(result.success,true)
       return result.data
     }
-    const saveConfig=body=>fetch(base+'likeadmin-configuration',{method:'POST',headers:{'x-test-admin':'1','content-type':'application/json'},body:JSON.stringify(body)})
     assert.deepEqual(await data(await client('')),{mode:'disabled',voices:[]})
-    assert.equal((await fetch(base+'likeadmin-configuration')).status,401)
-    adminPermissions=['model_keys.manage']
-    assert.equal((await saveConfig({enabled:true,key:'sk-fixture-likeadmin',clone:11,speech:2,avatar:5})).status,403)
-    adminPermissions.push('pricing_rules.manage')
-    assert.deepEqual(await data(await saveConfig({enabled:true,key:'sk-fixture-likeadmin',clone:11,speech:2,avatar:5})),
-      {enabled:true,configured:true,clone:11,speech:2,avatar:5})
-    const [[stored]] = await pool.query('SELECT secret_ciphertext FROM ai_likeadmin_settings')
-    assert.doesNotMatch(stored.secret_ciphertext,/fixture-likeadmin/)
-    assert.equal((await data(await saveConfig({enabled:true,clone:11,speech:2,avatar:5}))).configured,true)
+    assert.equal((await fetch(base+'likeadmin-configuration')).status,404)
+    const syntheticKey = 'sk-fixture-likeadmin'
+    await pool.query(`CREATE TABLE ai_likeadmin_settings (organization_id VARCHAR(64) PRIMARY KEY, enabled BOOLEAN,
+      secret_ciphertext TEXT, clone_points DECIMAL(20,6),speech_points DECIMAL(20,6),avatar_points DECIMAL(20,6))`)
+    await pool.query('INSERT INTO ai_likeadmin_settings VALUES (?,1,?,11,2,5)', [
+      org.id, await vault.seal(syntheticKey, legacyLikeAdminKeyScope(org.id)),
+    ])
+    await migrateLikeAdminConfiguration(pool, vault, previewSecret)
+    await migrateLikeAdminConfiguration(pool, vault, previewSecret)
+    const [[migrated]] = await pool.query('SELECT api_key,id,secret_ciphertext,provider_model_id FROM ai_model_provider_keys WHERE provider_id=?', [provider.id])
+    assert.equal(migrated.api_key, '')
+    assert.equal(migrated.provider_model_id, '')
+    assert.doesNotMatch(migrated.secret_ciphertext,/fixture-likeadmin/)
+    assert.equal((await pool.query('SELECT secret_ciphertext FROM ai_likeadmin_settings'))[0][0].secret_ciphertext, '')
+    assert.deepEqual((await data(await client(''))).prices, {clone:11,speech:2,avatar:5})
+    await assert.rejects(saveKey({key:syntheticKey}), /编辑现有/)
+    await assert.rejects(saveKey({id:migrated.id,key:syntheticKey}), /确认/)
+    await assert.rejects(saveKey({id:migrated.id,providerModelId:capabilities[0].providerModelId}), /所有模型通用/)
+    await saveKey({id:migrated.id,status:'disabled'})
+    assert.equal((await data(await client(''))).mode,'disabled')
+    await saveKey({id:migrated.id,key:syntheticKey,confirmKeyReplacement:true})
+    const plans = new Map()
+    for (const capability of capabilities) {
+      const salePriceCny = { 'likeadmin.clone_voice':11, 'likeadmin.tts':2, 'likeadmin.image_human':5 }[capability.protocolAdapter]
+      const plan = await pricing.save({ capabilityId:capability.id, taskType:capability.taskType, status:'enabled',
+        components:[{meter:'request',phase:'request',pricingCardId:'qa-card',salePriceCny}] }, org.id, 'op')
+      assert.equal(plan.components[0].salePoints, salePriceCny)
+      plans.set(capability.protocolAdapter, plan)
+    }
+    assert.deepEqual((await data(await client(''))).prices, {clone:11,speech:2,avatar:5})
 
     const cloneId=randomUUID()
     const clone=new FormData()
@@ -164,8 +206,12 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.equal((await data(await avatar(unknownId))).state,'outcome_unknown')
     assert.equal(submits,calls)
     assert.equal(await balance(),77)
-    const [ledger]=await pool.query("SELECT request_id,points_delta FROM ai_credit_ledger WHERE billing_type='likeadmin_media'")
+    const [ledger]=await pool.query("SELECT request_id,points_delta,provider_key_id,pricing_rule_id FROM ai_credit_ledger WHERE billing_type='likeadmin_media'")
     assert.deepEqual(new Map(ledger.map(row=>[row.request_id,Number(row.points_delta)])),new Map([[cloneId,-11],[speechId,-2],[avatarId,-5]]))
+    assert(ledger.every(row => row.provider_key_id === migrated.id))
+    assert.equal(ledger.find(row => row.request_id === avatarId).pricing_rule_id, plans.get('likeadmin.image_human').id)
+    const [[keyUsage]] = await pool.query('SELECT success_count,failure_count FROM ai_model_provider_keys WHERE id=?',[migrated.id])
+    assert.deepEqual([Number(keyUsage.success_count),Number(keyUsage.failure_count)],[3,1])
   } finally {
     if(server) await new Promise(resolve=>server.close(resolve))
     await pool?.end()

@@ -1,5 +1,5 @@
 const MAX_RESPONSE_BYTES = 1024 * 1024
-const SERVICE_ORIGIN = 'https://api.likeadmin.cn'
+import { LIKEADMIN_ORIGIN as SERVICE_ORIGIN } from './likeadmin-models.mjs'
 const DEFAULT_TIMEOUT_MS = 30_000
 
 export class LikeAdminMediaError extends Error {

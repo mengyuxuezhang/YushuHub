@@ -30,6 +30,7 @@ const emit = defineEmits<{
   resetMeter: [component: PricingComponent]
 }>()
 
+const likeAdmin = computed(() => props.selectedCapability?.protocolAdapter.startsWith('likeadmin.'))
 const imageTask = computed(() => props.selectedCapability?.taskType.startsWith('image_'))
 const imageMode = computed(() => imageBillingMode(props.form.components))
 function changeImageMode(mode: ImageBillingMode, detailed = false) {
@@ -97,7 +98,7 @@ function unitLabel(item: PricingComponent) {
             <div class="form-grid-v2 plan-grid">
               <label><span>模型任务能力</span><select v-model="form.capabilityId" :title="selectedCapability ? `${selectedCapability.displayName} · ${selectedCapability.taskType}` : ''" :disabled="Boolean(form.sourcePlanId)"><option v-for="item in capabilities" :key="item.id" :value="item.id">{{ item.displayName }} · {{ item.taskType }}</option></select></label>
               <label><span>发布状态</span><select v-model="form.status"><option value="enabled">立即启用</option><option value="draft">保存草稿</option></select></label>
-              <label><span>用户消费倍率</span><input v-model.number="form.consumptionMultiplier" type="number" min="0" step="0.01" /><small>可设为 0.00，保留两位小数；仅用于客户端价格感知，不重复参与积分结算。</small></label>
+              <label v-if="!likeAdmin"><span>用户消费倍率</span><input v-model.number="form.consumptionMultiplier" type="number" min="0" step="0.01" /><small>可设为 0.00，保留两位小数；仅用于客户端价格感知，不重复参与积分结算。</small></label>
             </div>
           </section>
           <section v-if="imageTask" class="form-section">
@@ -109,12 +110,12 @@ function unitLabel(item: PricingComponent) {
             <p role="status">{{ preview }}</p>
           </section>
           <section class="form-section component-editor">
-            <div class="section-heading"><span>2</span><div><h3>{{ imageTask ? '成本与售价' : '计费组件' }}</h3><p>计费单位由系统自动设置，成本统一使用人民币。</p></div><button v-if="!imageTask" class="secondary-button compact" @click="emit('addComponent')"><Plus :size="15" />添加</button></div>
+            <div class="section-heading"><span>2</span><div><h3>{{ imageTask ? '成本与售价' : '计费组件' }}</h3><p>计费单位由系统自动设置，成本统一使用人民币。</p></div><button v-if="!imageTask && !likeAdmin" class="secondary-button compact" @click="emit('addComponent')"><Plus :size="15" />添加</button></div>
             <article v-for="(item,index) in form.components" :key="index" class="component-card">
-              <div class="component-title"><strong>{{ imageTask ? imageItemLabel(item) : meterLabels[item.meter] }}</strong><span>{{ unitLabel(item) }}</span><button v-if="!imageTask" class="text-button danger" @click="emit('removeComponent', index)">移除</button></div>
+              <div class="component-title"><strong>{{ imageTask ? imageItemLabel(item) : meterLabels[item.meter] }}</strong><span>{{ unitLabel(item) }}</span><button v-if="!imageTask && !likeAdmin" class="text-button danger" @click="emit('removeComponent', index)">移除</button></div>
               <div class="form-grid-v2 component-grid">
-                <label v-if="!imageTask"><span>计量项</span><select v-model="item.meter" @change="emit('resetMeter', item)"><option v-for="key in meterOptions" :key="key" :value="key">{{ meterLabels[key] }}</option></select></label>
-                <label v-if="!imageTask"><span>扣费阶段</span><select v-model="item.phase"><option value="request">请求</option><option value="preview">试听</option><option value="activation">首次启用</option><option value="usage">实际用量</option></select></label>
+                <label v-if="!imageTask && !likeAdmin"><span>计量项</span><select v-model="item.meter" @change="emit('resetMeter', item)"><option v-for="key in meterOptions" :key="key" :value="key">{{ meterLabels[key] }}</option></select></label>
+                <label v-if="!imageTask && !likeAdmin"><span>扣费阶段</span><select v-model="item.phase"><option value="request">请求</option><option value="preview">试听</option><option value="activation">首次启用</option><option value="usage">实际用量</option></select></label>
                 <label v-if="!imageTask && item.meter==='image'"><span>图片规格</span><select v-model="item.dimensions.resolution"><option value="1K">1K</option><option value="1.5K">1.5K</option><option value="2K">2K</option></select></label>
                 <label v-if="!imageTask"><span>套餐</span><select v-model="item.pricingCardId"><option value="">请选择套餐</option><option v-for="option in membershipOptions" :key="option.id" :value="option.id" :disabled="!option.usable">{{ optionLabel(option) }}</option></select><small v-if="!membershipOptions.some(option => option.usable)">请先在会员卡中设置价格与赠送积分。</small></label>
                 <label><span>厂商成本（人民币）</span><input v-model.number="item.costAmount" type="number" min="0" step="0.000001" /></label>

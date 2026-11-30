@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import multer from 'multer'
 import { requestLedgerSource } from '../services/credit-ledger-source.mjs'
-import { requireAuth, requireModelServiceManager, requirePermission, requireClientAuth } from '../middleware/auth.mjs'
+import { requireClientAuth } from '../middleware/auth.mjs'
 
 const route = '/api/client/digital-human'
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 5, fieldSize: 400 } })
@@ -26,15 +26,7 @@ export function registerDigitalHumanMediaRoutes(app, { mockDirectory, live, auth
     }
   }
   const value = (res, data) => res.json({ success:true, data })
-  const adminActor = req => {
-    const organizationId = req.user?.organizationContext?.organizationId
-    if (!organizationId) throw Object.assign(new Error('LIKEADMIN_FORBIDDEN'), { code:'LIKEADMIN_FORBIDDEN',statusCode:403 })
-    return { organizationId }
-  }
   if (live) {
-    const admin = [requireAuth,requireModelServiceManager,requirePermission('model_keys.manage'),requirePermission('pricing_rules.manage')]
-    app.get('/api/likeadmin-configuration',...admin,guarded(async (req,res) => value(res,await live.settings(adminActor(req)))))
-    app.post('/api/likeadmin-configuration',...admin,guarded(async (req,res) => value(res,await live.configure(adminActor(req),req.body))))
     const media = multer({storage:multer.memoryStorage(),limits:{fileSize:10*1024*1024,files:2,fields:5,fieldSize:400}})
     const avatarUpload = media.fields([{name:'image',maxCount:1},{name:'audio',maxCount:1}])
     app.post(`${route}/avatar`,authenticate,(_req,res,next) => mockEnabled ? unavailable(res) : next(),(req,res,next) => avatarUpload(req,res,error => {

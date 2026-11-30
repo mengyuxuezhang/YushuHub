@@ -1,4 +1,5 @@
 import { SYSTEM_AUDIO_PROVIDER_ID, SYSTEM_AUDIO_MODEL_ID, SYSTEM_AUDIO_ACCOUNT_ID, SYSTEM_AUDIO_PRICING_ID } from './image-generation.mjs'
+import { LIKEADMIN_MODELS, LIKEADMIN_ORIGIN, likeAdminAccountId, likeAdminProviderId } from './likeadmin-models.mjs'
 
 // Only audio remains platform-managed. Image models are explicitly configured
 // by administrators; startup must neither create nor restore their records.
@@ -52,4 +53,40 @@ export async function seedBuiltinAudioModels(database) {
       (id,plan_id,meter_code,charge_phase,unit_size,cost_amount,cost_currency,sale_points,status,sort_order)
       VALUES (?,?,?,?,?,0,'CNY',?,'enabled',?)`, [componentId, audioPlanId, item[1], item[2], item[3], item[4], item[5]])
   }
+}
+
+export async function seedBuiltinLikeAdmin(database, organizationId) {
+  if (!organizationId) return
+  const providerId = likeAdminProviderId(organizationId)
+  const accountId = likeAdminAccountId(providerId)
+  const db = await database.getConnection()
+  try {
+    await db.beginTransaction()
+    await db.query(`INSERT IGNORE INTO ai_model_providers
+      (id,organization_id,name,protocol,base_url,status,sort_order,notes)
+      VALUES (?,?,'LikeAdmin','openai-compatible',?,'enabled',120,?)`,
+    [providerId, organizationId, LIKEADMIN_ORIGIN, '系统内置数字人与音色服务。在 Key 池添加一把通用 Key，并在统一计费中心配置报价。'])
+    await db.query(`INSERT IGNORE INTO ai_model_upstream_accounts
+      (id,organization_id,provider_id,name,status,notes) VALUES (?,?,?,'LikeAdmin 固定资源账号','enabled',?)`,
+    [accountId, organizationId, providerId, '共用账号。更换 Key 时请使用同一个 LikeAdmin 账户。'])
+    for (const [index, model] of LIKEADMIN_MODELS.entries()) {
+      const modelId = `${providerId}-${model.kind}`
+      await db.query(`INSERT IGNORE INTO ai_provider_models
+        (id,organization_id,provider_id,model_id,display_name,model_type,endpoint_path,status,capabilities,sort_order)
+        VALUES (?,?,?,?,?,?,?,'enabled',?,?)`, [
+        modelId, organizationId, providerId, model.adapter, model.name, model.type, model.endpoint,
+        JSON.stringify([model.kind === 'clone' ? 'voice_cloning' : model.task]), 120 + index,
+      ])
+      await db.query(`INSERT IGNORE INTO ai_model_task_capabilities
+        (id,organization_id,provider_model_id,task_type,protocol_adapter,upstream_account_id,endpoint_path,config_json,status)
+        VALUES (?,?,?,?,?,?,?,?,'enabled')`, [
+        `${modelId}-cap`, organizationId, modelId, model.task, model.adapter, accountId, model.endpoint,
+        JSON.stringify({ endpoints: { submit: model.endpoint, ...(model.poll ? { poll: model.poll } : {}) } }),
+      ])
+    }
+    await db.commit()
+  } catch (error) {
+    await db.rollback()
+    throw error
+  } finally { db.release() }
 }

@@ -2,6 +2,7 @@ import { normalizeImageSpecs } from './image-model-specs.mjs'
 import { randomUUID } from 'node:crypto'
 import { normalizeTaskCapability } from './model-capabilities.mjs'
 import { isSystemManagedModelId, SYSTEM_MANAGED_MODEL_IDS } from './image-generation.mjs'
+import { isLikeAdminModelId } from './likeadmin-models.mjs'
 
 const SYSTEM_MODEL_SQL = SYSTEM_MANAGED_MODEL_IDS.map(() => '?').join(',')
 
@@ -18,7 +19,7 @@ function publicCapability(row) {
     upstreamAccountId: row.upstream_account_id || '', connectionRole: row.connection_role || '',
     endpointPath: row.endpoint_path || '', config: parseJson(row.config_json),
     configRevision: Number(row.config_revision || 1), status: row.status,
-    isSystem: isSystemManagedModelId(row.provider_model_id),
+    isSystem: isSystemManagedModelId(row.provider_model_id) || isLikeAdminModelId(row.provider_model_id),
   }
 }
 
@@ -63,6 +64,7 @@ export class ModelCapabilityService {
       await connection.beginTransaction()
       const [[model]] = await connection.query('SELECT * FROM ai_provider_models WHERE id=? AND archived_at IS NULL AND organization_id=? FOR UPDATE', [input.providerModelId, organizationId])
       if (!model) throw Object.assign(new Error('模型不存在或不属于当前组织'), { statusCode: 404 })
+      if (isLikeAdminModelId(model.id) || normalized.protocolAdapter.startsWith('likeadmin.')) throw new Error('LikeAdmin 模型能力由系统维护')
       if (accountId) {
         const [[account]] = await connection.query('SELECT id FROM ai_model_upstream_accounts WHERE id=? AND provider_id=? AND organization_id=? AND status=\'enabled\'', [accountId, model.provider_id, organizationId])
         if (!account) throw new Error('上游账号不存在、已停用或不属于此服务商')
@@ -90,7 +92,7 @@ export class ModelCapabilityService {
       const [[row]] = await connection.query(`SELECT c.*,m.id AS model_id FROM ai_model_task_capabilities c
         JOIN ai_provider_models m ON m.id=c.provider_model_id WHERE c.id=? AND m.archived_at IS NULL AND c.organization_id=? FOR UPDATE`, [id, organizationId])
       if (!row) throw Object.assign(new Error('模型能力不存在'), { statusCode: 404 })
-      if (isSystemManagedModelId(row.model_id)) throw new Error('系统内置或中心托管能力不允许删除，只能编辑')
+      if (isSystemManagedModelId(row.model_id) || isLikeAdminModelId(row.model_id)) throw new Error('系统内置或中心托管能力不允许删除')
       const [[plans]] = await connection.query('SELECT COUNT(*) AS total FROM ai_model_pricing_plans WHERE capability_id=?', [id])
       const [[operations]] = await connection.query('SELECT COUNT(*) AS total FROM ai_model_operations WHERE capability_id=?', [id])
       if (Number(plans?.total || 0) || Number(operations?.total || 0)) throw new Error('该能力已绑定计费方案或任务，不能删除')

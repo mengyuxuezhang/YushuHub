@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { X } from '@lucide/vue'
 import { listKeyVoices, deleteKeyVoice } from '@/api/model-service'
 import { toUserMessage } from '@/api/client'
@@ -8,6 +8,7 @@ import type { KeyVoiceResource, ModelProviderKey } from '@/types/model-service'
 const props = defineProps<{ open: boolean; modelKey: ModelProviderKey | null }>()
 const emit = defineEmits<{ close: [] }>()
 const feedback = useFeedbackStore()
+const readOnly = computed(() => props.modelKey?.providerId?.startsWith('system-likeadmin-'))
 const rows = ref<KeyVoiceResource[]>([]), loading = ref(false), busy = ref(''), error = ref('')
 const requests = new Map<string, string>()
 const labels: Record<string, string> = { failed: '训练失败', active: '已启用', preview_ready: '待试听', training: '训练中', activating: '启用中', outcome_unknown: '结果待核实', delete_pending: '删除待核实' }
@@ -37,13 +38,13 @@ async function remove(row: KeyVoiceResource) {
 
 <template>
   <div v-if="open" class="drawer-backdrop-v2"><aside class="form-drawer-v2 voice-resources-drawer" role="dialog" aria-modal="true" aria-label="Key 关联音色">
-    <header class="drawer-header"><div><h2>Key 关联音色</h2><p>清理关联音色后，可返回 Key 池删除凭据。</p></div><button class="icon-button" :disabled="Boolean(busy) || loading" aria-label="关闭" @click="emit('close')"><X :size="18" /></button></header>
+    <header class="drawer-header"><div><h2>Key 关联音色</h2><p v-if="!readOnly">清理关联音色后，可返回 Key 池删除凭据。</p></div><button class="icon-button" :disabled="Boolean(busy) || loading" aria-label="关闭" @click="emit('close')"><X :size="18" /></button></header>
     <div class="drawer-body">
       <p v-if="error" class="drawer-error" role="alert">{{ error }}</p>
       <p v-if="loading">正在加载关联音色…</p>
       <p v-else-if="!rows.length && !error" class="empty-state">没有关联私有音色。</p>
-      <div v-else class="data-table-scroll"><table class="data-table"><thead><tr><th>音色</th><th>用户</th><th>状态</th><th>操作</th></tr></thead><tbody>
-        <tr v-for="row in rows" :key="row.id"><td>{{ row.name }}</td><td>{{ row.userId }}</td><td>{{ labels[row.status] || row.status }}</td><td><button class="text-button danger" :disabled="Boolean(busy) || ['training', 'activating', 'outcome_unknown'].includes(row.status)" @click="remove(row)">{{ busy === row.id ? '清理中…' : row.status === 'delete_pending' ? '核实并重试' : '删除音色' }}</button></td></tr>
+      <div v-else class="data-table-scroll"><table class="data-table"><thead><tr><th>音色</th><th>用户</th><th>状态</th><th v-if="!readOnly">操作</th></tr></thead><tbody>
+        <tr v-for="row in rows" :key="row.id"><td>{{ row.name }}</td><td>{{ row.userId }}</td><td>{{ labels[row.status] || row.status }}</td><td v-if="!readOnly"><button class="text-button danger" :disabled="Boolean(busy) || ['training', 'activating', 'outcome_unknown'].includes(row.status)" @click="remove(row)">{{ busy === row.id ? '清理中…' : row.status === 'delete_pending' ? '核实并重试' : '删除音色' }}</button></td></tr>
       </tbody></table></div>
     </div>
     <footer class="drawer-footer"><button class="secondary-button" :disabled="Boolean(busy) || loading" @click="load">刷新</button></footer>

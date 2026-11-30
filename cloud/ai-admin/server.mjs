@@ -83,7 +83,9 @@ import {
   normalizeImageGenerationResponse,
   calculateImageBillingPoints,
 } from '../../src/services/image-generation.mjs'
-import { seedBuiltinAudioModels } from '../../src/services/builtin-model-seeding.mjs'
+import { seedBuiltinAudioModels, seedBuiltinLikeAdmin } from '../../src/services/builtin-model-seeding.mjs'
+import { isLikeAdminModelId, isLikeAdminProviderId, likeAdminProviderId } from '../../src/services/likeadmin-models.mjs'
+import { migrateLikeAdminConfiguration } from '../../src/services/likeadmin-config-migration.mjs'
 import { registerRedeemCodeRoutes } from '../../src/routes/redeem-codes.mjs'
 import { registerAuthRoutes } from '../../src/routes/auth.mjs'
 import { registerSystemRoutes } from '../../src/routes/platform-settings.mjs'
@@ -1205,7 +1207,8 @@ function normalizeModelProvider(row) {
     timeoutMs: Number(row.timeout_ms || 120000),
     sortOrder: Number(row.sort_order || 0),
     notes: row.notes || '',
-    keyMode: Boolean(row.has_managed_voice) || row.id === SYSTEM_AUDIO_PROVIDER_ID ? 'single_voice' : 'pool',
+    keyMode: isLikeAdminProviderId(row.id) ? 'single_media' :
+      (Boolean(row.has_managed_voice) || row.id === SYSTEM_AUDIO_PROVIDER_ID ? 'single_voice' : 'pool'),
     isSystem: isSystemImageRecordId(row.id),
     organizationId: row.organization_id || '',
     createdAt: row.created_at,
@@ -1214,7 +1217,7 @@ function normalizeModelProvider(row) {
 }
 
 
-async function listModelProviderKeyUsage(keyId = '', ownerUserId = 'admin', page = 1, pageSize = 20) {
+async function listModelProviderKeyUsage(keyId = '', ownerUserId = 'admin', page = 1, pageSize = 20, organizationId = '') {
   const id = String(keyId || '').trim()
   if (!id) throw new Error('Key ID 不能为空')
   const current = Math.max(1, Number(page || 1))
@@ -1222,8 +1225,8 @@ async function listModelProviderKeyUsage(keyId = '', ownerUserId = 'admin', page
   const offset = (current - 1) * size
   const owner = String(ownerUserId || 'admin')
   const [[keyRow]] = await db().query(
-    'SELECT id FROM ai_model_provider_keys WHERE id = ? AND owner_user_id = ? LIMIT 1',
-    [id, owner],
+    "SELECT id FROM ai_model_provider_keys WHERE id=? AND owner_user_id=? AND (provider_id NOT LIKE 'system-likeadmin-%' OR organization_id=?) LIMIT 1",
+    [id, owner, organizationId],
   )
   if (!keyRow) {
     const err = new Error('Key 不存在或无权查看其调用明细')
@@ -5139,6 +5142,9 @@ async function seedDefaultModelProviderData() {
 }
 
 async function listModelProviders(actor = null, scope = null) {
+  if (scope?.organizationId && !await findModelProviderById(likeAdminProviderId(scope.organizationId))) {
+    await seedBuiltinLikeAdmin(db(), scope.organizationId)
+  }
   const rows = await queryModelProviders(db(), actor, scope)
   return rows.map((row) => ({
     ...normalizeModelProvider(row),
@@ -5166,6 +5172,7 @@ async function enableModelProvider(id, scope = null) {
 async function saveModelProvider(input = {}, scope = null) {
   await assertProviderWrite(db(), await getSupplierLicense(), input, scope?.organizationId || '')
   const existingId = normalizeProviderId(input.id)
+  if (isLikeAdminProviderId(existingId)) throw new Error('LikeAdmin 服务商连接由系统维护')
   const id = existingId || crypto.randomUUID()
   const name = String(input.name || '').trim()
   if (!name) throw new Error('请输入服务商名称')
@@ -5218,8 +5225,8 @@ async function saveModelProvider(input = {}, scope = null) {
   return findModelProviderById(id)
 }
 
-async function listModelProviderKeys(providerId = '', actor = null) {
-  return listProviderKeys(db(), providerId, actor)
+async function listModelProviderKeys(providerId = '', actor = null, organizationId = '') {
+  return listProviderKeys(db(), providerId, actor, organizationId)
 }
 
 async function saveModelProviderKey(providerId, input = {}, actor = null, scope = null) {
@@ -5230,6 +5237,10 @@ async function saveModelProviderKey(providerId, input = {}, actor = null, scope 
 async function listProviderModels(providerId = '', scope = null) {
   const params = []
   const conditions = ['m.archived_at IS NULL']
+  if (scope?.organizationId) {
+    conditions.push("(p.id NOT LIKE 'system-likeadmin-%' OR p.organization_id=?)")
+    params.push(scope.organizationId)
+  }
   const orgFilter = modelServiceScopeWhere(scope, 'm')
   if (orgFilter.clause) {
     conditions.push(orgFilter.clause)
@@ -5253,6 +5264,7 @@ async function saveProviderModel(input = {}, scope = null) {
   assertTextModelWrite(await getSupplierLicense(), input)
   const provider = await findModelProviderById(input.providerId || input.provider_id)
   if (!provider) throw new Error('服务商不存在')
+  if (isLikeAdminProviderId(provider.id) || isLikeAdminModelId(input.id)) throw new Error('LikeAdmin 模型目录由系统维护')
   assertModelServiceRecordInScope(provider, scope, '服务商')
   const modelId = String(input.modelId || input.model_id || '').trim()
   if (!modelId) throw new Error('请输入模型 ID')
@@ -5413,6 +5425,7 @@ async function findModelPricingRuleById(id) {
 
 async function saveModelPricingRule(input = {}, scope = null) {
   const providerModelId = String(input.providerModelId || input.provider_model_id || '').trim()
+  if (isLikeAdminModelId(providerModelId)) throw new Error('请在统一计费中心为 LikeAdmin 配置计费方案')
   const [modelRows] = await db().query('SELECT * FROM ai_provider_models WHERE id = ? AND archived_at IS NULL LIMIT 1', [providerModelId])
   const model = normalizeProviderModel(modelRows[0])
   if (!model) throw new Error('模型不存在')
@@ -5468,8 +5481,8 @@ async function enableModelPricingRule(id, scope = null) {
 async function exportModelServiceConfigForCenter() {
   return {
     schemaVersion: 2,
-    providers: (await listModelProviders()).map(providerSyncPayload),
-    models: (await listProviderModels()).map(modelSyncPayload),
+    providers: (await listModelProviders()).filter(provider => !isLikeAdminProviderId(provider.id)).map(providerSyncPayload),
+    models: (await listProviderModels()).filter(model => !isLikeAdminProviderId(model.providerId)).map(modelSyncPayload),
     pricingRules: (await listModelPricingRules()).map(pricingSyncPayload),
     v2: await modelServiceV2Sync.exportPacket(),
   }
@@ -6944,7 +6957,7 @@ const modelTasks = new ModelTaskService({
       m.model_id AS upstreamModel,p.id AS providerId,p.base_url AS baseUrl,p.timeout_ms AS timeoutMs
       FROM ai_model_task_capabilities c JOIN ai_provider_models m ON m.id=c.provider_model_id JOIN ai_model_providers p ON p.id=m.provider_id
       WHERE c.id=? AND c.organization_id=? AND c.status='enabled' AND m.archived_at IS NULL AND m.status='enabled' AND p.status='enabled' LIMIT 1`, [id, user.organizationId])
-    if (!rows[0]) throw Object.assign(new Error('模型任务能力不存在或未授权'), { statusCode: 404, code: 'MODEL_TASK_NOT_FOUND' })
+    if (!rows[0] || isLikeAdminProviderId(rows[0].providerId)) throw Object.assign(new Error('模型任务能力不存在或未授权'), { statusCode: 404, code: 'MODEL_TASK_NOT_FOUND' })
     const allowed = await allowedProviderModelIdSetForUser(user.id)
     if (allowed && !allowed.has(rows[0].providerModelId)) throw Object.assign(new Error('当前账号无权使用此模型'), { statusCode: 403, code: 'MODEL_TASK_FORBIDDEN' })
     return rows[0]
@@ -7125,6 +7138,9 @@ if (CENTER_SUPPLIER_MANAGEMENT_ENABLED) {
 await voiceOperations.recoverInterrupted()
 await modelOperations.recoverInterrupted()
 await initLikeAdminMediaSchema(voicePool)
+const [likeAdminOrganizations] = await db().query("SELECT id FROM ai_organizations WHERE status='enabled'")
+for (const organization of likeAdminOrganizations) await seedBuiltinLikeAdmin(db(), organization.id)
+await migrateLikeAdminConfiguration(voicePool, voiceCredentialVault, previewSecret)
 let pollingLikeAdmin = false
 setInterval(async () => {
   if (pollingLikeAdmin) return

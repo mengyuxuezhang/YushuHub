@@ -1,0 +1,24 @@
+import { createHash } from 'node:crypto'
+
+export const LIKEADMIN_ORIGIN = 'https://api.likeadmin.cn'
+export const LIKEADMIN_MODELS = Object.freeze([
+  { kind: 'clone', name: 'LikeAdmin 音色克隆', type: 'audio', task: 'speech_synthesis', adapter: 'likeadmin.clone_voice', endpoint: '/api/v1/apps/voice_tts/clone_voice' },
+  { kind: 'speech', name: 'LikeAdmin 语音合成', type: 'audio', task: 'speech_synthesis', adapter: 'likeadmin.tts', endpoint: '/api/v1/apps/voice_tts/tts' },
+  { kind: 'avatar', name: 'LikeAdmin 数字人生成', type: 'video', task: 'video_generation', adapter: 'likeadmin.image_human', endpoint: '/api/v1/apps/image_human/submit', poll: '/api/v1/apps/image_human/query' },
+])
+
+export const likeAdminProviderId = organizationId => 'system-likeadmin-' +
+  createHash('sha256').update(organizationId).digest('hex').slice(0, 24)
+export const isLikeAdminProviderId = id => /^system-likeadmin-[a-f0-9]{24}$/.test(String(id || ''))
+export const isLikeAdminModelId = id => /^system-likeadmin-[a-f0-9]{24}-(clone|speech|avatar)$/.test(String(id || ''))
+export const likeAdminAccountId = providerId => `${providerId}-account`
+export const legacyLikeAdminKeyScope = organizationId => `likeadmin-media:${organizationId}`
+
+export function assertLikeAdminPlan(plan) {
+  const [item] = plan.components
+  if (plan.components.length !== 1 || item.meter !== 'request' || item.phase !== 'request' ||
+      item.unitSize !== 1 || item.minimumUnits > 1 || Object.keys(item.dimensions).length || item.status !== 'enabled' ||
+      item.salePoints > 1_000_000) {
+    throw new Error('LikeAdmin 每种操作只支持一个启用的按次计费项')
+  }
+}

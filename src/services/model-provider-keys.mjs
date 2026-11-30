@@ -4,6 +4,7 @@ import { MiniMaxAdapter } from './minimax-adapter.mjs'
 import { isManagedVoiceProvider, ensureAutomaticUpstreamAccount } from './model-management-defaults.mjs'
 import { assertManagedVoiceKeyWriteAllowed } from './voice-key-policy.mjs'
 import { validateKeyModelScope } from './model-key-scope.mjs'
+import { isLikeAdminProviderId, likeAdminAccountId } from './likeadmin-models.mjs'
 
 export function normalizeModelProviderKey(row) {
   if (!row) return null
@@ -30,13 +31,17 @@ export function normalizeModelProviderKey(row) {
 }
 
 
-export async function listModelProviderKeys(pool, providerId = '', actor = null) {
+export async function listModelProviderKeys(pool, providerId = '', actor = null, organizationId = '') {
   const ownerUserId = actor?.id || 'admin'
   const params = [ownerUserId]
   let sql = `SELECT k.*,a.name AS upstream_account_name,m.model_id AS scope_model_id,m.display_name AS scope_model_name FROM ai_model_provider_keys k
     LEFT JOIN ai_model_upstream_accounts a ON a.id=k.upstream_account_id
     LEFT JOIN ai_provider_models m ON m.id=k.provider_model_id AND m.provider_id=k.provider_id`
   sql += ' WHERE k.owner_user_id = ?'
+  if (organizationId) {
+    sql += " AND (k.provider_id NOT LIKE 'system-likeadmin-%' OR k.organization_id=?)"
+    params.push(organizationId)
+  }
   if (providerId) {
     sql += ' AND k.provider_id = ?'
     params.push(providerId)
@@ -54,6 +59,9 @@ export async function saveModelProviderKey(deps, providerId, input = {}, actor =
   const ownerUserId = actor?.id || 'admin'
   const organizationId = String(scope?.organizationId || provider.organizationId || '')
   const rawKey = String(input.apiKey || input.key || '').trim()
+  const likeAdmin = isLikeAdminProviderId(provider.id)
+  if (likeAdmin && organizationId !== provider.organizationId) throw Object.assign(new Error('无权操作其他组织的 LikeAdmin Key'), { statusCode: 403 })
+  if (likeAdmin && rawKey && !/^sk-[A-Za-z0-9_-]{8,250}$/.test(rawKey)) throw new Error('请输入有效的 LikeAdmin API Key')
   const managedVoice = provider.id === SYSTEM_AUDIO_PROVIDER_ID || await isManagedVoiceProvider(db(), provider.id, organizationId)
   await assertManagedVoiceKeyWriteAllowed(db(), provider.id, input.id, rawKey, ownerUserId, Boolean(input.confirmKeyReplacement), organizationId)
   if (managedVoice && rawKey) {
@@ -81,7 +89,14 @@ export async function saveModelProviderKey(deps, providerId, input = {}, actor =
     if (existing && (existing.provider_id !== provider.id || String(existing.organization_id || '') !== organizationId)) throw Object.assign(new Error('Key 不属于当前服务商或组织'), { statusCode: 403 })
     const providerModelId = await validateKeyModelScope(keyConnection, input, existing, provider)
     if (!rawKey && !existing) throw new Error('请输入模型服务 Key')
-    const accountId = await ensureAutomaticUpstreamAccount(keyConnection, {
+    if (likeAdmin) {
+      if (providerModelId) throw new Error('LikeAdmin Key 必须选择所有模型通用')
+      const [[other]] = await keyConnection.query('SELECT id FROM ai_model_provider_keys WHERE provider_id=? AND organization_id=? AND id<>? LIMIT 1',
+        [provider.id, organizationId, id])
+      if (other) throw new Error('LikeAdmin 已有通用 Key，请编辑现有记录')
+      if (existing && rawKey && !input.confirmKeyReplacement) throw new Error('请确认使用同一个 LikeAdmin 账户更换 Key')
+    }
+    const accountId = likeAdmin ? likeAdminAccountId(provider.id) : await ensureAutomaticUpstreamAccount(keyConnection, {
       providerId: provider.id,
       organizationId,
       ownerUserId,
@@ -92,7 +107,7 @@ export async function saveModelProviderKey(deps, providerId, input = {}, actor =
       WHERE id=? AND provider_id=? AND organization_id=? AND status='enabled' FOR UPDATE`, [accountId, provider.id, organizationId])
     if (!account) throw new Error('上游账号不存在、已停用或不属于此服务商')
     const status = normalizeRecordStatus(input.status)
-    const weight = managedVoice ? 1 : Math.max(1, Math.min(1000, normalizePositiveInt(input.weight, 1)))
+    const weight = managedVoice || likeAdmin ? 1 : Math.max(1, Math.min(1000, normalizePositiveInt(input.weight, 1)))
     const notes = String(input.notes || '').trim().slice(0, 255)
     const ciphertext = rawKey ? await voiceCredentialVault.seal(rawKey, accountId) : existing?.secret_ciphertext
     const legacyPlaintext = !rawKey && !ciphertext ? String(existing?.api_key || '') : ''

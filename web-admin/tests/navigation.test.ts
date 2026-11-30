@@ -32,7 +32,8 @@ describe('permission-aware navigation', () => {
     expect(moduleNavigationItems.filter((item) => item.path.startsWith('/billing/')).map((item) => item.path)).toEqual([
       '/billing/text', '/billing/image', '/billing/audio', '/billing/video', '/billing/vector',
     ])
-    expect(moduleNavigationItems.filter((item) => ['/billing/video', '/billing/vector'].includes(item.path)).every((item) => item.subtitle === '功能开发中')).toBe(true)
+    expect(moduleNavigationItems.find((item) => item.path === '/billing/video')?.subtitle).toBe('数字人生成按次计费')
+    expect(moduleNavigationItems.find((item) => item.path === '/billing/vector')?.subtitle).toBe('功能开发中')
     expect(moduleNavigationItems.some((item) => item.path === '/models/pricing')).toBe(false)
   })
 })

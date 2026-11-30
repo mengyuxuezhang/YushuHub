@@ -1,5 +1,6 @@
 import { imageBillingMode } from './image-task-billing.mjs'
 import { normalizePricingPlan, pricingSnapshot, quotePricing } from './compound-pricing.mjs'
+import { isLikeAdminModelId } from './likeadmin-models.mjs'
 import { salePointsFromCny } from './membership-packages.mjs'
 
 const TASK_GROUPS = Object.freeze({
@@ -76,7 +77,10 @@ export class PricingPlanService {
 
   async save(input = {}, organizationId = '', actorId = '') {
     if (!input.capabilityId) throw new Error('请选择模型任务能力')
-    if (['video_generation', 'embedding', 'rerank'].includes(String(input.taskType || ''))) throw new Error('该模型类型的计费功能正在开发中，暂不支持配置')
+    if (['embedding', 'rerank'].includes(input.taskType) ||
+      (input.taskType === 'video_generation' && !isLikeAdminModelId(String(input.capabilityId).replace(/-cap$/, '')))) {
+      throw new Error('该模型类型的计费功能正在开发中，暂不支持配置')
+    }
     const components = await this.resolveMembershipPricing(Array.isArray(input.components) ? input.components : [], actorId)
     const enrichedInput = { ...input, components }
     const normalized = normalizePricingPlan({ taskType: input.taskType, version: 1, status: input.status,
