@@ -86,6 +86,7 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     let outcome = 'running'
     let submitUnknown = false
     let cloneCalls = 0
+    const synthesizedVoices = []
     const newService = () => new ManagedLikeAdminMedia({
       repository:new LikeAdminMediaRepository(pool),
       vault,
@@ -94,8 +95,11 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
         assert.equal(apiKey,origin === reseller ? resellerKey : 'sk-fixture-likeadmin')
         return {
           upload:async (_file,{name})=>`https://fixture.invalid/${name}`,
-          cloneVoice:async()=>{ cloneCalls++; return {voiceId:'upstream-voice'} },
-          synthesize:async ({voiceId})=>{assert.equal(voiceId,'upstream-voice');return {audioUrl:'https://fixture.invalid/speech.mp3'}},
+          cloneVoice:async()=>({voiceId:`upstream-voice-${++cloneCalls}`}),
+          synthesize:async ({voiceId})=>{
+            synthesizedVoices.push(voiceId)
+            return {audioUrl:'https://fixture.invalid/speech.mp3'}
+          },
           submitAvatar:async()=>{
             submits++
             submitOrigins.push({origin,timeoutMs})
@@ -161,9 +165,13 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.deepEqual((await data(await client(''))).prices, {clone:11,speech:2,avatar:5})
 
     const cloneId=randomUUID()
-    const clone=new FormData()
-    for(const [key,value] of Object.entries({id:cloneId,name:'我的音色',consent:'true',confirmedPoints:'11'})) clone.set(key,value)
-    clone.set('audio',new Blob([sampleAudio]),'sample.mp3')
+    const cloneForm = (id, name) => {
+      const form = new FormData()
+      for (const [key,value] of Object.entries({id,name,consent:'true',confirmedPoints:'11'})) form.set(key,value)
+      form.set('audio',new Blob([sampleAudio]),'sample.mp3')
+      return form
+    }
+    const clone=cloneForm(cloneId,'我的音色')
     const voice=await data(await client('/clone',{method:'POST',body:clone}))
     assert.equal(voice.id,cloneId)
     await data(await client('/clone',{method:'POST',body:clone}))
@@ -171,11 +179,23 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.equal(await balance(),89)
     assert.deepEqual(await newService().repository.voices(alice),[voice])
     assert.deepEqual((await data(await client('',{},'bob'))).voices,[])
+    const bobCloneId = randomUUID()
+    const bobVoice = await data(await client('/clone',{method:'POST',body:cloneForm(bobCloneId,'Bob 的专属音色')},'bob'))
+    assert.deepEqual((await data(await client(''))).voices,[voice])
+    assert.deepEqual((await data(await client('',{},'bob'))).voices,[bobVoice])
     const speechId=randomUUID()
-    const speech=()=>client('/speech',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({id:speechId,voiceId:voice.id,text:'欢迎',speed:1})})
+    const speech=(voiceId=voice.id, id=speechId, token='alice', confirmedPoints=2)=>client('/speech',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({id,voiceId,text:'欢迎',speed:1,confirmedPoints})},token)
+    assert.equal((await speech(bobVoice.id,randomUUID())).status,404)
+    assert.equal((await speech(voice.id,randomUUID(),'bob')).status,404)
+    assert.equal((await speech(voice.id,randomUUID(),'alice',1)).status,409)
     assert.deepEqual(Buffer.from(await (await speech()).arrayBuffer()),sampleAudio)
     assert.deepEqual(Buffer.from(await (await speech()).arrayBuffer()),sampleAudio)
+    const bobSpeechId = randomUUID()
+    assert.deepEqual(Buffer.from(await (await speech(bobVoice.id,bobSpeechId,'bob')).arrayBuffer()),sampleAudio)
+    assert.deepEqual(synthesizedVoices,['upstream-voice-1','upstream-voice-2'])
+    const [[bobBalance]] = await pool.query("SELECT credit_balance FROM ai_end_users WHERE id='bob'")
+    assert.equal(Number(bobBalance.credit_balance),87)
     assert.equal(await balance(),87)
 
     const projectId=randomUUID()
@@ -233,11 +253,11 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.equal(submits,calls)
     assert.equal(await balance(),77)
     const [ledger]=await pool.query("SELECT request_id,points_delta,provider_key_id,pricing_rule_id FROM ai_credit_ledger WHERE billing_type='likeadmin_media'")
-    assert.deepEqual(new Map(ledger.map(row=>[row.request_id,Number(row.points_delta)])),new Map([[cloneId,-11],[speechId,-2],[avatarId,-5]]))
+    assert.deepEqual(new Map(ledger.map(row=>[row.request_id,Number(row.points_delta)])),new Map([[cloneId,-11],[speechId,-2],[avatarId,-5],[bobCloneId,-11],[bobSpeechId,-2]]))
     assert(ledger.every(row => row.provider_key_id === migrated.id))
     assert.equal(ledger.find(row => row.request_id === avatarId).pricing_rule_id, plans.get('likeadmin.image_human').id)
     const [[keyUsage]] = await pool.query('SELECT success_count,failure_count FROM ai_model_provider_keys WHERE id=?',[migrated.id])
-    assert.deepEqual([Number(keyUsage.success_count),Number(keyUsage.failure_count)],[3,1])
+    assert.deepEqual([Number(keyUsage.success_count),Number(keyUsage.failure_count)],[5,1])
     await updateProvider(official,45_000)
     await saveKey({id:migrated.id,key:syntheticKey,confirmKeyReplacement:true})
     assert.deepEqual((await data(await client(''))).voices,[voice])

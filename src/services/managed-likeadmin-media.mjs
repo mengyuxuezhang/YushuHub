@@ -120,12 +120,13 @@ export class ManagedLikeAdminMedia {
     catch { throw Object.assign(mediaFailure('LIKEADMIN_RESULT_UNCONFIRMED'),{outcomeUnknown:true}) }
   }
 
-  async speech(user,{ id, voiceId, text, speed }) {
+  async speech(user,{ id, voiceId, text, speed, confirmedPoints }) {
     requireId(id)
-    if (typeof text !== 'string' || !text.trim() || [...text].length > 500 || !Number.isFinite(speed) || speed < 0.5 || speed > 2) throw mediaFailure('LIKEADMIN_INPUT_INVALID',400)
+    if (typeof text !== 'string' || !text.trim() || [...text].length > 500 || !Number.isFinite(speed) || speed < 0.5 || speed > 2 ||
+      (confirmedPoints !== undefined && !quote(confirmedPoints))) throw mediaFailure('LIKEADMIN_INPUT_INVALID',400)
     const voice = voiceId === 'likeadmin-default' ? null : await this.repository.voice(user,requireId(voiceId))
     if (!voice && voiceId !== 'likeadmin-default') throw mediaFailure('LIKEADMIN_VOICE_NOT_FOUND',404)
-    const input = { id, kind:'speech',voiceOrigin:voice && (voice.upstream_origin || LIKEADMIN_ORIGIN),fingerprint:hash(JSON.stringify([voiceId,text,speed])) }
+    const input = { id, kind:'speech',confirmedPoints,voiceOrigin:voice && (voice.upstream_origin || LIKEADMIN_ORIGIN),fingerprint:hash(JSON.stringify([voiceId,text,speed])) }
     const row = await this.run(user,input,async (task,provider) => {
       const { audioUrl } = await provider.synthesize({ text,voiceId:voice?.upstream_id,speed })
       return this.afterEffect(async () => {
