@@ -96,6 +96,7 @@ import { registerClientNoticeRoutes } from '../../src/routes/client-notices.mjs'
 import { syncNoticesFromCenter } from '../../src/services/client-notice-federation.mjs'
 import { registerModelServiceRoutes } from '../../src/routes/model-service.mjs'
 import { registerVoiceConfigurationRoutes } from '../../src/routes/voice-configuration.mjs'
+import { registerDigitalHumanMediaRoutes } from '../../src/routes/digital-human-media.mjs'
 import { registerVoiceServiceRoutes } from '../../src/routes/voice-service.mjs'
 import { registerPricingCenterRoutes } from '../../src/routes/pricing-center.mjs'
 import { registerModelCapabilityRoutes } from '../../src/routes/model-capabilities.mjs'
@@ -6924,6 +6925,7 @@ const privateVoices = new PrivateVoiceService({ pool: voicePool, contexts: voice
 registerVoiceResourceRoutes(app, voiceDeletion)
 registerVoiceConfigurationRoutes(app, new VoiceConfigurationService(voicePool, voiceCredentialVault))
 registerVoiceServiceRoutes(app, privateVoices)
+registerDigitalHumanMediaRoutes(app, { mockDirectory: process.env.LIKEADMIN_MEDIA_MOCK_DIR })
 const protocolManifest = new ProtocolManifestRegistry(BUILTIN_PROTOCOLS)
 const modelServiceV2Sync = new ModelServiceV2Sync(voicePool, protocolManifest)
 registerModelCapabilityRoutes(app, new ModelCapabilityService(voicePool, protocolManifest))
