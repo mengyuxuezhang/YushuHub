@@ -34,3 +34,15 @@ export const getVoiceConfiguration = () => api<VoiceConfiguration>('/api/voice-c
 export const createVoiceAccount = (input: { providerId: string; name: string; region?: string }) => api<{ id: string }>('/api/voice-configuration/accounts', json(input))
 export const addVoiceKey = (accountId: string, input: { key: string; confirmSameAccount: boolean }) => api<{ id: string; keyPreview: string }>(`/api/voice-configuration/accounts/${encodeURIComponent(accountId)}/keys`, json(input))
 export const configureVoiceModel = (input: Record<string, unknown>) => api<{ id: string }>('/api/voice-configuration/models', json(input))
+
+export interface LikeAdminConfiguration {
+  enabled: boolean
+  configured: boolean
+  clone: number
+  speech: number
+  avatar: number
+}
+
+export const getLikeAdminConfiguration = () => api<LikeAdminConfiguration>('/api/likeadmin-configuration')
+export const saveLikeAdminConfiguration = (input: Omit<LikeAdminConfiguration, 'configured'> & { key?: string }) =>
+  api<LikeAdminConfiguration>('/api/likeadmin-configuration', json(input))

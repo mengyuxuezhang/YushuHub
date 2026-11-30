@@ -3,6 +3,7 @@ import { RouterLink } from 'vue-router'
 import { computed, ref, toRef } from 'vue'
 import { useSupplierLicense } from '@/composables/organizations/useSupplierLicense'
 import { CloudCog, Database, KeyRound, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import LikeAdminConfigurationPanel from '@/components/models/LikeAdminConfigurationPanel.vue'
 import ModelServiceDrawer from '@/components/models/ModelServiceDrawer.vue'
 import KeyUsageDrawer from '@/components/models/KeyUsageDrawer.vue'
 import ModelKeyTable from '@/components/models/ModelKeyTable.vue'
@@ -48,6 +49,7 @@ function pricingSummary(item: any) {
 
 <template><section class="management-page">
   <header class="page-heading management-heading"><div><span class="eyebrow">{{ meta.eyebrow }}</span><h1>{{ meta.title }}</h1><p>{{ meta.description }}</p></div><div class="heading-actions"><button class="secondary-button" :disabled="store.loading" @click="model.load"><RefreshCw :size="16" :class="{ spinning: store.loading }" />刷新</button><button v-if="canCreate" class="primary-button" :disabled="section === 'keys' && !store.providers.length" :title="section === 'keys' && !store.providers.length ? '请先创建服务商' : undefined" @click="openCreate"><Plus :size="17" />新建{{ meta.item }}</button></div></header>
+  <LikeAdminConfigurationPanel v-if="section === 'providers' || section === 'keys'" />
   <ModelSearchToolbar :section="section" :model="model" />
   <div v-if="section === 'keys' || section === 'catalog'" class="key-pool-workspace">
     <nav class="key-provider-nav panel-card" :aria-label="section === 'keys' ? '按服务商筛选 Key' : '按服务商筛选模型'">

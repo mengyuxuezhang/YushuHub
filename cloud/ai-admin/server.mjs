@@ -96,6 +96,8 @@ import { registerClientNoticeRoutes } from '../../src/routes/client-notices.mjs'
 import { syncNoticesFromCenter } from '../../src/services/client-notice-federation.mjs'
 import { registerModelServiceRoutes } from '../../src/routes/model-service.mjs'
 import { registerVoiceConfigurationRoutes } from '../../src/routes/voice-configuration.mjs'
+import { initLikeAdminMediaSchema, LikeAdminMediaRepository } from '../../src/repositories/likeadmin-media.mjs'
+import { ManagedLikeAdminMedia } from '../../src/services/managed-likeadmin-media.mjs'
 import { registerDigitalHumanMediaRoutes } from '../../src/routes/digital-human-media.mjs'
 import { registerVoiceServiceRoutes } from '../../src/routes/voice-service.mjs'
 import { registerPricingCenterRoutes } from '../../src/routes/pricing-center.mjs'
@@ -6925,7 +6927,8 @@ const privateVoices = new PrivateVoiceService({ pool: voicePool, contexts: voice
 registerVoiceResourceRoutes(app, voiceDeletion)
 registerVoiceConfigurationRoutes(app, new VoiceConfigurationService(voicePool, voiceCredentialVault))
 registerVoiceServiceRoutes(app, privateVoices)
-registerDigitalHumanMediaRoutes(app, { mockDirectory: process.env.LIKEADMIN_MEDIA_MOCK_DIR })
+const likeAdminMedia = new ManagedLikeAdminMedia({ repository:new LikeAdminMediaRepository(voicePool), vault:voiceCredentialVault, artifactRoot:path.join(VOICE_ARTIFACT_ROOT,'likeadmin') })
+registerDigitalHumanMediaRoutes(app, { mockDirectory: process.env.LIKEADMIN_MEDIA_MOCK_DIR, live:likeAdminMedia })
 const protocolManifest = new ProtocolManifestRegistry(BUILTIN_PROTOCOLS)
 const modelServiceV2Sync = new ModelServiceV2Sync(voicePool, protocolManifest)
 registerModelCapabilityRoutes(app, new ModelCapabilityService(voicePool, protocolManifest))
@@ -7121,6 +7124,14 @@ if (CENTER_SUPPLIER_MANAGEMENT_ENABLED) {
 }
 await voiceOperations.recoverInterrupted()
 await modelOperations.recoverInterrupted()
+await initLikeAdminMediaSchema(voicePool)
+let pollingLikeAdmin = false
+setInterval(async () => {
+  if (pollingLikeAdmin) return
+  pollingLikeAdmin = true
+  try { await likeAdminMedia.poll() } catch { writeAppLog('likeadmin-media','task polling unavailable') }
+  finally { pollingLikeAdmin = false }
+}, 5000).unref()
 await voiceArtifacts.cleanExpired().catch((error) => writeAppLog('voice-service', `artifact cleanup failed: ${error.message}`))
 
 let storageCleanupRunning = false
