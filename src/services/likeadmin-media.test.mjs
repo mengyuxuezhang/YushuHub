@@ -6,11 +6,11 @@ test('one backend key drives upload, voice cloning, speech, and digital-human ta
   const config = readLikeAdminMediaConfig({ LIKEADMIN_MEDIA_API_KEY: 'fake-test-only' })
   const replies = [
     { code: 1, data: { url: 'https://assets.example/recording.mp3' } },
-    { code: 1, data: { model_id: 'test-voice' } },
-    { code: 1, data: { audio_url: 'https://assets.example/speech.mp3' } },
+    { code: 1, data: { result: { model_id: 'test-voice' }, usage: {} } },
+    { code: 1, data: { result: { format: 'mp3', audio_url: 'https://assets.example/speech.mp3' }, usage: {} } },
     { code: 1, data: { task_id: 'task_fixture' } },
-    { task_id: 'task_fixture', status: 'running' },
-    { task_id: 'task_fixture', status: 'done', data: { output_url: 'https://assets.example/avatar.mp4' } },
+    { code: 1, data: { result: { task_id: 'task_fixture', status: 'running', duration: 5.72 }, usage: {} } },
+    { code: 1, data: { result: { task_id: 'task_fixture', status: 'done', data: { output_url: 'https://assets.example/avatar.mp4' } }, usage: {} } },
   ]
   const calls = []
   const provider = createLikeAdminMediaProvider(config, async (url, options) => {

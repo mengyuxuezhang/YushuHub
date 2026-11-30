@@ -30,6 +30,10 @@ function firstString(...values) {
   return values.find(value => typeof value === 'string' && value.trim())?.trim()
 }
 
+function appResult(data) {
+  return data?.result && typeof data.result === 'object' ? data.result : data
+}
+
 function httpsMediaUrl(value) {
   try {
     const url = new URL(value)
@@ -85,31 +89,31 @@ export function createLikeAdminMediaProvider({ origin, apiKey }, fetchImpl = fet
       return httpsMediaUrl(data?.url)
     },
     async cloneVoice({ name, audioUrl, signal }) {
-      const data = await request('apps/voice_tts/clone_voice', {
+      const data = appResult(await request('apps/voice_tts/clone_voice', {
         title: name, audio_url: httpsMediaUrl(audioUrl), visibility: 'private',
-      }, { signal, effects: true })
+      }, { signal, effects: true }))
       const voiceId = firstString(data?.voice_id, data?.model_id, data?.reference_id, data?.id)
       if (!voiceId) throw new LikeAdminMediaError('LIKEADMIN_VOICE_RESULT_UNCONFIRMED', { outcomeUnknown: true })
       return { voiceId }
     },
     async synthesize({ text, voiceId, speed, signal }) {
-      const data = await request('apps/voice_tts/tts', {
+      const data = appResult(await request('apps/voice_tts/tts', {
         text, ...(voiceId ? { reference_id: voiceId } : {}), format: 'mp3', prosody: { speed },
-      }, { signal, effects: true })
+      }, { signal, effects: true }))
       const url = firstString(data?.audio_url, data?.output_url, data?.url)
       if (!url) throw new LikeAdminMediaError('LIKEADMIN_AUDIO_RESULT_UNCONFIRMED', { outcomeUnknown: true })
       return { audioUrl: httpsMediaUrl(url) }
     },
-    async submitAvatar({ portraitUrl, audioUrl, signal }) {
-      const data = await request('apps/image_human/submit', {
-        file_url: httpsMediaUrl(portraitUrl), ref_file_url: httpsMediaUrl(audioUrl),
-      }, { signal, effects: true })
+    async submitAvatar({ portraitUrl, audioUrl, mode, signal }) {
+      const data = appResult(await request('apps/image_human/submit', {
+        file_url: httpsMediaUrl(portraitUrl), ref_file_url: httpsMediaUrl(audioUrl), ...(mode ? { mode } : {}),
+      }, { signal, effects: true }))
       const taskId = firstString(data?.task_id, data?.id)
       if (!taskId) throw new LikeAdminMediaError('LIKEADMIN_TASK_RESULT_UNCONFIRMED', { outcomeUnknown: true })
       return { taskId }
     },
     async queryAvatar(taskId, signal) {
-      const data = await request('apps/image_human/query', { task_id: taskId }, { signal })
+      const data = appResult(await request('apps/image_human/query', { task_id: taskId }, { signal }))
       const status = data?.status
       if (['done', 'completed', 'succeeded'].includes(status)) {
         return { status: 'completed', videoUrl: httpsMediaUrl(firstString(data?.data?.output_url, data?.output_url)) }
