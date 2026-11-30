@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { legacyLikeAdminKeyScope, LIKEADMIN_MODELS, likeAdminAccountId, likeAdminProviderId } from './likeadmin-models.mjs'
+import { legacyLikeAdminKeyScope, LIKEADMIN_MODELS, likeAdminAccountId, likeAdminProviderId, maskLikeAdminKey } from './likeadmin-models.mjs'
 
-export async function migrateLikeAdminConfiguration(pool, vault, previewSecret) {
+export async function migrateLikeAdminConfiguration(pool, vault) {
   const [[table]] = await pool.query(`SELECT TABLE_NAME FROM information_schema.TABLES
     WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_likeadmin_settings'`)
   if (!table) return
@@ -30,7 +30,7 @@ export async function migrateLikeAdminConfiguration(pool, vault, previewSecret) 
         await db.query(`INSERT INTO ai_model_provider_keys
           (id,organization_id,owner_user_id,provider_id,upstream_account_id,api_key,secret_ciphertext,key_preview,status)
           VALUES (?,?,?,?,?,'',?,?,?)`,
-        [randomUUID(), organizationId, ownerId, providerId, accountId, ciphertext, previewSecret(key), settings.enabled ? 'enabled' : 'disabled'])
+        [randomUUID(), organizationId, ownerId, providerId, accountId, ciphertext, maskLikeAdminKey(key), settings.enabled ? 'enabled' : 'disabled'])
         for (const model of LIKEADMIN_MODELS) {
           const modelId = `${providerId}-${model.kind}`
           const planId = randomUUID()

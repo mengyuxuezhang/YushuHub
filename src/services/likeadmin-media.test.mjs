@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createLikeAdminMediaProvider, readLikeAdminMediaConfig } from './likeadmin-media.mjs'
+import { likeAdminHttpsUrl, publicLikeAdminLookup } from './likeadmin-https.mjs'
+import { normalizeLikeAdminOrigin } from './likeadmin-models.mjs'
 
 test('one backend key drives upload, voice cloning, speech, and digital-human task lookup', async () => {
   const config = readLikeAdminMediaConfig({ LIKEADMIN_MEDIA_API_KEY: 'fake-test-only' })
@@ -51,4 +53,34 @@ test('missing provider stays disabled and an unknown paid submission is surfaced
     return true
   })
   assert.equal(calls, 1)
+})
+
+test('compatible agents use their own API origin and media may be served from another public hostname', async () => {
+  const origin = 'https://agent.example.com/api/v1/'
+  assert.equal(normalizeLikeAdminOrigin(origin), 'https://agent.example.com')
+  const provider = createLikeAdminMediaProvider({ origin, apiKey: 'fixture' }, async (url, options) => {
+    assert.equal(url.href, 'https://agent.example.com/api/v1/apps/image_human/query')
+    assert.equal(options.redirect, 'error')
+    return Response.json({ code: 1, data: { status: 'done', output_url: 'https://cdn.example.net/video.mp4?signature=fixture' } })
+  })
+  assert.deepEqual(await provider.queryAvatar('fixture'), { status: 'completed', videoUrl: 'https://cdn.example.net/video.mp4?signature=fixture' })
+  for (const bad of ['http://agent.example.com','https://agent.example.com/admin','https://key@agent.example.com','https://agent.example.com:8443']) {
+    assert.throws(() => normalizeLikeAdminOrigin(bad), /公网 HTTPS/)
+  }
+  assert.throws(() => likeAdminHttpsUrl('https://localhost.local'), { code: 'LIKEADMIN_URL_UNSAFE' })
+})
+
+test('LikeAdmin socket lookup only returns public addresses', async () => {
+  const resolve = records => new Promise((done, fail) => {
+    const safeLookup = publicLikeAdminLookup((_domain, _options, callback) => callback(null, records))
+    safeLookup('agent.example.com', { all: true }, (error, addresses) => error ? fail(error) : done(addresses))
+  })
+  const privateRecords = [
+    { family: 4, address: '127.0.0.1' }, { family: 4, address: '169.254.169.254' },
+    { family: 4, address: '10.2.4.8' }, { family: 6, address: '::ffff:127.0.0.1' },
+    { family: 6, address: 'fd00::1' },
+  ]
+  const publicRecord = { family: 4, address: '1.1.1.1' }
+  assert.deepEqual(await resolve([...privateRecords, publicRecord]), [publicRecord])
+  await assert.rejects(resolve(privateRecords), { code: 'LIKEADMIN_URL_UNSAFE' })
 })

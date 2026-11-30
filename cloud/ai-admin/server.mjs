@@ -17,7 +17,7 @@ import { selectEligibleModelKeys, findKeyScopeModelId, resolveTaskModelKeyContex
 import { createJsonRequestBodyParser } from '../../src/middleware/json-request-body.mjs'
 import { modelCapacity, capacityInteger } from '../../src/services/model-capacity.mjs'
 import { createModelProxyContextResolver } from '../../src/services/model-proxy-context.mjs'
-import { queryModelProviders } from '../../src/repositories/model-providers.mjs'
+import { queryModelProviders, updateLikeAdminProvider } from '../../src/repositories/model-providers.mjs'
 import { claimWorkerBuild, findNextWorkerBuild } from '../../src/repositories/worker-build-queue.mjs'
 import express from 'express'
 import { normalizeLoginDesign, preserveSubmittedLoginBrandFields } from '../../src/services/login-brand.mjs'
@@ -5172,23 +5172,27 @@ async function enableModelProvider(id, scope = null) {
 async function saveModelProvider(input = {}, scope = null) {
   await assertProviderWrite(db(), await getSupplierLicense(), input, scope?.organizationId || '')
   const existingId = normalizeProviderId(input.id)
-  if (isLikeAdminProviderId(existingId)) throw new Error('LikeAdmin 服务商连接由系统维护')
   const id = existingId || crypto.randomUUID()
   const name = String(input.name || '').trim()
   if (!name) throw new Error('请输入服务商名称')
   const protocol = normalizeModelProviderProtocol(input.protocol)
-  const baseUrl = normalizeHttpUrl(input.baseUrl || input.base_url || '')
-  if (!baseUrl) throw new Error('请输入服务商接口地址')
+  const inputUrl = input.baseUrl || input.base_url || ''
   const status = normalizeRecordStatus(input.status)
   const isDefault = Boolean(input.isDefault ?? input.is_default)
   const timeoutMs = Math.max(10000, Math.min(600000, normalizePositiveInt(input.timeoutMs ?? input.timeout_ms, 120000)))
   const sortOrder = normalizeSortOrder(input.sortOrder ?? input.sort_order)
   const notes = String(input.notes || '').trim().slice(0, 255)
+  const organizationId = scope?.organizationId || ''
+  if (isLikeAdminProviderId(existingId)) {
+    await updateLikeAdminProvider(db(), organizationId, { id, name, baseUrl: inputUrl, status, timeoutMs, sortOrder, notes })
+    return findModelProviderById(id)
+  }
+  const baseUrl = normalizeHttpUrl(inputUrl)
+  if (!baseUrl) throw new Error('请输入服务商接口地址')
   if (existingId) {
     const existing = await findModelProviderById(existingId)
     if (existing) assertModelServiceRecordInScope(existing, scope, '服务商')
   }
-  const organizationId = scope?.organizationId || ''
   const conn = await db().getConnection()
   try {
     await conn.beginTransaction()
@@ -7140,7 +7144,7 @@ await modelOperations.recoverInterrupted()
 await initLikeAdminMediaSchema(voicePool)
 const [likeAdminOrganizations] = await db().query("SELECT id FROM ai_organizations WHERE status='enabled'")
 for (const organization of likeAdminOrganizations) await seedBuiltinLikeAdmin(db(), organization.id)
-await migrateLikeAdminConfiguration(voicePool, voiceCredentialVault, previewSecret)
+await migrateLikeAdminConfiguration(voicePool, voiceCredentialVault)
 let pollingLikeAdmin = false
 setInterval(async () => {
   if (pollingLikeAdmin) return

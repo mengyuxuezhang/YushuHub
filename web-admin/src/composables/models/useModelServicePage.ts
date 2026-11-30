@@ -120,6 +120,7 @@ export function useModelServicePage(section: Ref<ModelSection>) {
   function isSystemRecord(item: Resource) { return Boolean((item as any).isSystem) }
   function validate() {
     if (section.value === 'providers' && (!form.name?.trim() || !/^https?:\/\//.test(form.baseUrl || ''))) return '请填写服务商名称和有效的 HTTP(S) 接口地址'
+    if (section.value === 'providers' && form.keyMode === 'single_media' && !/^https:\/\//i.test(form.baseUrl || '')) return '请填写 LikeAdmin 公网 HTTPS 接口地址'
     if (section.value === 'keys' && (!form.providerId || (!form.id && !form.key?.trim()))) return '请选择服务商并填写 Key'
     const selectedProvider = store.providers.find((item) => item.id === form.providerId)
     if (section.value === 'keys' && ['single_voice', 'single_media'].includes(selectedProvider?.keyMode || '') && form.id && form.key?.trim() && !form.confirmKeyReplacement) return '更换 Key 前请确认风险提示'

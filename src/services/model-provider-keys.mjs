@@ -4,7 +4,7 @@ import { MiniMaxAdapter } from './minimax-adapter.mjs'
 import { isManagedVoiceProvider, ensureAutomaticUpstreamAccount } from './model-management-defaults.mjs'
 import { assertManagedVoiceKeyWriteAllowed } from './voice-key-policy.mjs'
 import { validateKeyModelScope } from './model-key-scope.mjs'
-import { isLikeAdminProviderId, likeAdminAccountId } from './likeadmin-models.mjs'
+import { isLikeAdminProviderId, likeAdminAccountId, maskLikeAdminKey } from './likeadmin-models.mjs'
 
 export function normalizeModelProviderKey(row) {
   if (!row) return null
@@ -61,7 +61,7 @@ export async function saveModelProviderKey(deps, providerId, input = {}, actor =
   const rawKey = String(input.apiKey || input.key || '').trim()
   const likeAdmin = isLikeAdminProviderId(provider.id)
   if (likeAdmin && organizationId !== provider.organizationId) throw Object.assign(new Error('无权操作其他组织的 LikeAdmin Key'), { statusCode: 403 })
-  if (likeAdmin && rawKey && !/^sk-[A-Za-z0-9_-]{8,250}$/.test(rawKey)) throw new Error('请输入有效的 LikeAdmin API Key')
+  if (likeAdmin && rawKey && !/^(?=.{8,253}$)[A-Za-z0-9._~+/-]+=*$/.test(rawKey)) throw new Error('请输入有效的 LikeAdmin API Key')
   const managedVoice = provider.id === SYSTEM_AUDIO_PROVIDER_ID || await isManagedVoiceProvider(db(), provider.id, organizationId)
   await assertManagedVoiceKeyWriteAllowed(db(), provider.id, input.id, rawKey, ownerUserId, Boolean(input.confirmKeyReplacement), organizationId)
   if (managedVoice && rawKey) {
@@ -111,12 +111,13 @@ export async function saveModelProviderKey(deps, providerId, input = {}, actor =
     const notes = String(input.notes || '').trim().slice(0, 255)
     const ciphertext = rawKey ? await voiceCredentialVault.seal(rawKey, accountId) : existing?.secret_ciphertext
     const legacyPlaintext = !rawKey && !ciphertext ? String(existing?.api_key || '') : ''
+    const keyPreview = rawKey ? (likeAdmin ? maskLikeAdminKey(rawKey) : previewSecret(rawKey)) : existing?.key_preview || ''
     await keyConnection.query(
       `INSERT INTO ai_model_provider_keys
         (id, owner_user_id, organization_id, provider_id, upstream_account_id, api_key, secret_ciphertext, key_preview, status, weight, notes, provider_model_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE secret_ciphertext=VALUES(secret_ciphertext),api_key=VALUES(api_key),key_preview=VALUES(key_preview),status=VALUES(status),weight=VALUES(weight),notes=VALUES(notes),provider_model_id=VALUES(provider_model_id)`,
-      [id, ownerUserId, organizationId, provider.id, accountId, legacyPlaintext, ciphertext || null, rawKey ? previewSecret(rawKey) : (existing?.key_preview || ''), status, weight, notes, providerModelId],
+      [id, ownerUserId, organizationId, provider.id, accountId, legacyPlaintext, ciphertext || null, keyPreview, status, weight, notes, providerModelId],
     )
     if (managedVoice) await keyConnection.query(`UPDATE ai_model_task_capabilities c
       JOIN ai_provider_models m ON m.id=c.provider_model_id SET c.upstream_account_id=?

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { MiniMaxAdapter } from './minimax-adapter.mjs'
-import { isLikeAdminProviderId } from './likeadmin-models.mjs'
+import { isLikeAdminProviderId, LIKEADMIN_ORIGIN } from './likeadmin-models.mjs'
 
 const fail = (code, message, statusCode = 409) => Object.assign(new Error(message), { code, statusCode })
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(value)
@@ -22,8 +22,12 @@ export class VoiceDeletionService {
   async listForKey(actor, keyId) {
     const key = await this.key(actor, keyId)
     if (isLikeAdminProviderId(key.provider_id)) {
+      const [[provider]] = await this.pool.query('SELECT base_url FROM ai_model_providers WHERE id=? AND organization_id=?', [key.provider_id, key.organization_id])
+      if (!provider) return []
+      const origin = provider.base_url
       const [voices] = await this.pool.query(`SELECT id,name,'active' AS status,user_id AS userId,created_at AS createdAt
-        FROM ai_likeadmin_voices WHERE organization_id=? ORDER BY created_at DESC LIMIT 1000`, [key.organization_id])
+        FROM ai_likeadmin_voices WHERE organization_id=? AND upstream_origin IN (?,?) ORDER BY created_at DESC LIMIT 1000`,
+      [key.organization_id, origin, origin === LIKEADMIN_ORIGIN ? '' : origin])
       return voices
     }
     const [rows] = await this.pool.query(`SELECT v.id,v.display_name AS name,v.status,v.user_id AS userId,

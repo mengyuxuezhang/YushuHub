@@ -1,4 +1,5 @@
 import { modelServiceScopeWhere } from '../services/model-service-scope.mjs'
+import { normalizeLikeAdminOrigin } from '../services/likeadmin-models.mjs'
 
 export async function queryModelProviders(pool, actor = null, scope = null) {
   const orgFilter = modelServiceScopeWhere(scope, 'p')
@@ -17,4 +18,23 @@ export async function queryModelProviders(pool, actor = null, scope = null) {
     ${filters.length ? `WHERE ${filters.join(' AND ')}` : ''}
     ORDER BY p.sort_order ASC,p.created_at ASC`, params)
   return rows
+}
+
+export async function updateLikeAdminProvider(pool, organizationId, { id, name, baseUrl, status, timeoutMs, sortOrder, notes }) {
+  const origin = normalizeLikeAdminOrigin(baseUrl)
+  const db = await pool.getConnection()
+  try {
+    await db.beginTransaction()
+    const [[provider]] = await db.query('SELECT base_url FROM ai_model_providers WHERE id=? AND organization_id=? FOR UPDATE', [id, organizationId])
+    if (!provider) throw Object.assign(new Error('LikeAdmin 服务商不存在或不属于当前组织'), { statusCode: 404 })
+    await db.query(`UPDATE ai_model_providers SET name=?,base_url=?,status=?,timeout_ms=?,sort_order=?,notes=?
+      WHERE id=? AND organization_id=?`, [name, origin, status, timeoutMs, sortOrder, notes, id, organizationId])
+    if (provider.base_url !== origin) {
+      await db.query("UPDATE ai_model_provider_keys SET status='disabled' WHERE provider_id=? AND organization_id=?", [id, organizationId])
+    }
+    await db.commit()
+  } catch (error) {
+    await db.rollback()
+    throw error
+  } finally { db.release() }
 }

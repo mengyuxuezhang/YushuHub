@@ -1,6 +1,18 @@
 import { createHash } from 'node:crypto'
+import { likeAdminHttpsUrl } from './likeadmin-https.mjs'
 
 export const LIKEADMIN_ORIGIN = 'https://api.likeadmin.cn'
+export const LIKEADMIN_TIMEOUT_MS = 30_000
+
+export function normalizeLikeAdminOrigin(value) {
+  try {
+    const url = likeAdminHttpsUrl(value)
+    if (!['', '/api/v1'].includes(url.pathname.replace(/\/+$/, '')) || url.search || url.hash) throw new Error()
+    return url.origin
+  } catch {
+    throw new Error('LikeAdmin API 基础地址须为公网 HTTPS 域名，可带 /api/v1')
+  }
+}
 export const LIKEADMIN_MODELS = Object.freeze([
   { kind: 'clone', name: 'LikeAdmin 音色克隆', type: 'audio', task: 'speech_synthesis', adapter: 'likeadmin.clone_voice', endpoint: '/api/v1/apps/voice_tts/clone_voice' },
   { kind: 'speech', name: 'LikeAdmin 语音合成', type: 'audio', task: 'speech_synthesis', adapter: 'likeadmin.tts', endpoint: '/api/v1/apps/voice_tts/tts' },
@@ -13,6 +25,7 @@ export const isLikeAdminProviderId = id => /^system-likeadmin-[a-f0-9]{24}$/.tes
 export const isLikeAdminModelId = id => /^system-likeadmin-[a-f0-9]{24}-(clone|speech|avatar)$/.test(String(id || ''))
 export const likeAdminAccountId = providerId => `${providerId}-account`
 export const legacyLikeAdminKeyScope = organizationId => `likeadmin-media:${organizationId}`
+export const maskLikeAdminKey = key => `••••${key.slice(-4)}`
 
 export function assertLikeAdminPlan(plan) {
   const [item] = plan.components

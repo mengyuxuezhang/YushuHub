@@ -1,7 +1,7 @@
 import { normalizeLedgerSource } from '../services/credit-ledger-source.mjs'
 import { randomUUID } from 'node:crypto'
 import { selectEligibleModelKeys } from '../services/model-key-scope.mjs'
-import { LIKEADMIN_MODELS, likeAdminAccountId, likeAdminProviderId } from '../services/likeadmin-models.mjs'
+import { LIKEADMIN_MODELS, LIKEADMIN_ORIGIN, likeAdminAccountId, likeAdminProviderId } from '../services/likeadmin-models.mjs'
 import { quotePricing, usageEvent } from '../services/compound-pricing.mjs'
 import { PricingPlanRepository } from './pricing-plans.mjs'
 import { settledCost, settledSale } from '../services/vendor-cost.mjs'
@@ -12,6 +12,7 @@ export async function initLikeAdminMediaSchema(pool) {
   await pool.query(`CREATE TABLE IF NOT EXISTS ai_likeadmin_voices (
     id CHAR(36) NOT NULL, organization_id VARCHAR(64) NOT NULL, user_id VARCHAR(64) NOT NULL,
     name VARCHAR(80) NOT NULL, upstream_id VARCHAR(160) NOT NULL,
+    upstream_origin VARCHAR(512) NOT NULL DEFAULT '',
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), PRIMARY KEY (organization_id,user_id,id), INDEX user_voices (organization_id,user_id,created_at)
   ) ENGINE=InnoDB`)
   await pool.query(`CREATE TABLE IF NOT EXISTS ai_likeadmin_tasks (
@@ -19,6 +20,7 @@ export async function initLikeAdminMediaSchema(pool) {
     project_id CHAR(36) NOT NULL DEFAULT '', kind VARCHAR(16) NOT NULL, state VARCHAR(24) NOT NULL,
     fingerprint CHAR(64) NOT NULL, provider_id VARCHAR(160) NOT NULL DEFAULT '', secret_ciphertext TEXT,
     credential_account_id VARCHAR(64) NOT NULL DEFAULT '', model_key_id VARCHAR(64) NOT NULL DEFAULT '',
+    upstream_origin VARCHAR(512) NOT NULL DEFAULT '', upstream_timeout_ms INT,
     model_key_preview VARCHAR(32) NOT NULL DEFAULT '', pricing_snapshot JSON,
     points DECIMAL(20,6) NOT NULL, client_source VARCHAR(16) NOT NULL, cost_department_id VARCHAR(64),
     voice_name VARCHAR(80) NOT NULL DEFAULT '', audio_asset_id CHAR(64) NOT NULL DEFAULT '', error_code VARCHAR(80) NOT NULL DEFAULT '',
@@ -27,16 +29,23 @@ export async function initLikeAdminMediaSchema(pool) {
     PRIMARY KEY (organization_id,user_id,id), INDEX project_tasks (organization_id,user_id,project_id,created_at),
     INDEX pending_tasks (state,next_poll_at)
   ) ENGINE=InnoDB`)
-  const [columns] = await pool.query('SHOW COLUMNS FROM ai_likeadmin_tasks')
-  const definitions = {
+  const originColumn = "VARCHAR(512) NOT NULL DEFAULT ''"
+  await ensureMediaColumns(pool, 'ai_likeadmin_voices', { upstream_origin: originColumn })
+  await ensureMediaColumns(pool, 'ai_likeadmin_tasks', {
     credential_account_id: "VARCHAR(64) NOT NULL DEFAULT ''",
     model_key_id: "VARCHAR(64) NOT NULL DEFAULT ''",
     model_key_preview: "VARCHAR(32) NOT NULL DEFAULT ''",
     pricing_snapshot: 'JSON',
-  }
+    upstream_origin: originColumn,
+    upstream_timeout_ms: 'INT',
+  })
+}
+
+async function ensureMediaColumns(pool, table, definitions) {
+  const [columns] = await pool.query('SHOW COLUMNS FROM ??', [table])
   for (const [name, definition] of Object.entries(definitions)) {
     if (columns.some(column => column.Field === name)) continue
-    await pool.query(`ALTER TABLE ai_likeadmin_tasks ADD COLUMN ${name} ${definition}`).catch(error => {
+    await pool.query(`ALTER TABLE ?? ADD COLUMN ?? ${definition}`, [table, name]).catch(error => {
       if (error.code !== 'ER_DUP_FIELDNAME') throw error
     })
   }
@@ -56,10 +65,11 @@ export class LikeAdminMediaRepository {
     finally { db.release() }
   }
 
-  async configuration(organizationId, db = this.pool, kinds = LIKEADMIN_MODELS) {
+  async configuration(organizationId, db = this.pool, kinds = LIKEADMIN_MODELS, lock = false) {
     if (!organizationId) return null
     const providerId = likeAdminProviderId(organizationId)
-    const [[provider]] = await db.query("SELECT id FROM ai_model_providers WHERE id=? AND organization_id=? AND status='enabled'", [providerId, organizationId])
+    const [[provider]] = await db.query(`SELECT base_url,timeout_ms FROM ai_model_providers
+      WHERE id=? AND organization_id=? AND status='enabled'${lock ? ' FOR UPDATE' : ''}`, [providerId, organizationId])
     if (!provider) return null
     const [key] = await selectEligibleModelKeys(db, { providerId, organizationId, upstreamAccountId: likeAdminAccountId(providerId), encryptedOnly: true })
     if (!key?.secret_ciphertext) return null
@@ -83,11 +93,13 @@ export class LikeAdminMediaRepository {
         vendorCost: hasMembershipPrice ? settledCost(quote) : null,
         saleCny: hasMembershipPrice ? settledSale(quote) : null }
     }
-    return { key, quotes }
+    return { key, quotes, origin: provider.base_url, timeoutMs: Number(provider.timeout_ms) }
   }
 
-  async voices(user) {
-    const [rows] = await this.pool.query('SELECT id,name FROM ai_likeadmin_voices WHERE organization_id=? AND user_id=? ORDER BY created_at DESC LIMIT 100', [user.organizationId, user.id])
+  async voices(user, origin = LIKEADMIN_ORIGIN) {
+    const [rows] = await this.pool.query(`SELECT id,name FROM ai_likeadmin_voices
+      WHERE organization_id=? AND user_id=? AND upstream_origin IN (?,?) ORDER BY created_at DESC LIMIT 100`,
+    [user.organizationId, user.id, origin, origin === LIKEADMIN_ORIGIN ? '' : origin])
     return rows
   }
 
@@ -107,7 +119,7 @@ export class LikeAdminMediaRepository {
     return rows
   }
 
-  async reserve(user, { id, kind, projectId = '', fingerprint, confirmedPoints, voiceName = '', audioAssetId = '' }) {
+  async reserve(user, { id, kind, projectId = '', fingerprint, confirmedPoints, voiceName = '', voiceOrigin, audioAssetId = '' }) {
     return this.transaction(async db => {
       const [[account]] = await db.query("SELECT credit_balance,cost_department_id FROM ai_end_users WHERE organization_id=? AND id=? AND status='enabled' FOR UPDATE", [user.organizationId,user.id])
       if (!account) throw mediaFailure('LIKEADMIN_FORBIDDEN', 403)
@@ -116,9 +128,10 @@ export class LikeAdminMediaRepository {
         if (previous.kind !== kind || previous.fingerprint !== fingerprint) throw mediaFailure('LIKEADMIN_IDEMPOTENCY_CONFLICT')
         return { task: previous, created: false }
       }
-      const configuration = await this.configuration(user.organizationId, db, LIKEADMIN_MODELS.filter(model => model.kind === kind))
+      const configuration = await this.configuration(user.organizationId, db, LIKEADMIN_MODELS.filter(model => model.kind === kind), true)
       if (!configuration) throw mediaFailure('LIKEADMIN_DISABLED')
-      const { quotes } = configuration
+      const { quotes, origin, timeoutMs } = configuration
+      if (voiceOrigin && voiceOrigin !== origin) throw mediaFailure('LIKEADMIN_VOICE_NOT_FOUND',404)
       const [[key]] = await db.query("SELECT * FROM ai_model_provider_keys WHERE id=? AND status='enabled' FOR UPDATE", [configuration.key.id])
       if (!key?.secret_ciphertext) throw mediaFailure('LIKEADMIN_DISABLED')
       const price = quotes[kind]
@@ -128,10 +141,11 @@ export class LikeAdminMediaRepository {
       await db.query('UPDATE ai_end_users SET credit_balance=credit_balance-? WHERE organization_id=? AND id=?', [points,user.organizationId,user.id])
       await db.query(`INSERT INTO ai_likeadmin_tasks
         (id,organization_id,user_id,project_id,kind,state,fingerprint,secret_ciphertext,credential_account_id,
-          model_key_id,model_key_preview,pricing_snapshot,points,client_source,cost_department_id,voice_name,audio_asset_id)
-        VALUES (?,?,?,?,?,'submitting',?,?,?,?,?,?,?,?,?,?,?)`,
+          model_key_id,model_key_preview,pricing_snapshot,points,client_source,cost_department_id,voice_name,audio_asset_id,
+          upstream_origin,upstream_timeout_ms)
+        VALUES (?,?,?,?,?,'submitting',?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id,user.organizationId,user.id,projectId,kind,fingerprint,key.secret_ciphertext,key.upstream_account_id,key.id,key.key_preview,
-        JSON.stringify(price),points,normalizeLedgerSource(user.ledgerClientSource),account.cost_department_id || 'default',voiceName,audioAssetId])
+        JSON.stringify(price),points,normalizeLedgerSource(user.ledgerClientSource),account.cost_department_id || 'default',voiceName,audioAssetId,origin,timeoutMs])
       await db.query('UPDATE ai_model_provider_keys SET last_used_at=CURRENT_TIMESTAMP(3) WHERE id=?', [key.id])
       return { task: await this.task(user,id,db), created: true }
     })
@@ -156,7 +170,8 @@ export class LikeAdminMediaRepository {
         [Number(state === 'completed'), Number(state === 'failed'), errorCode, row.model_key_id])
         if (state === 'completed') {
           if (row.kind === 'clone') {
-            await db.query('INSERT INTO ai_likeadmin_voices (id,organization_id,user_id,name,upstream_id) VALUES (?,?,?,?,?)', [id,user.organizationId,user.id,row.voice_name,upstreamVoiceId])
+            await db.query('INSERT INTO ai_likeadmin_voices (id,organization_id,user_id,name,upstream_id,upstream_origin) VALUES (?,?,?,?,?,?)',
+              [id,user.organizationId,user.id,row.voice_name,upstreamVoiceId,row.upstream_origin])
           }
           const [[account]] = await db.query('SELECT credit_balance FROM ai_end_users WHERE organization_id=? AND id=?', [user.organizationId,user.id])
           const model = LIKEADMIN_MODELS.find(model => model.kind === row.kind)

@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { createLikeAdminMediaProvider, readLikeAdminMediaConfig } from './likeadmin-media.mjs'
+import { createLikeAdminMediaProvider } from './likeadmin-media.mjs'
+import { fetchLikeAdminHttps } from './likeadmin-https.mjs'
 import { BufferSource, Input, MP3, WAVE } from 'mediabunny'
 import { mediaFailure } from '../repositories/likeadmin-media.mjs'
-import { legacyLikeAdminKeyScope } from './likeadmin-models.mjs'
+import { legacyLikeAdminKeyScope, LIKEADMIN_ORIGIN } from './likeadmin-models.mjs'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
-const outputHost = 'oss.gpu.likeadmin.cn'
 const maxSpeech = 20 * 1024 * 1024
 const maxAvatar = 40 * 1024 * 1024
 const hash = x => createHash('sha256').update(x).digest('hex')
@@ -39,10 +39,11 @@ async function usableDrivingAudio(bytes, mimeType) {
 }
 
 async function fetchMedia(urlString, limit) {
-  const url = new URL(urlString)
-  if (url.protocol !== 'https:' || url.hostname !== outputHost || url.port || url.username || url.password) throw mediaFailure('LIKEADMIN_MEDIA_URL_INVALID')
-  const result = await fetch(url,{ redirect:'error', signal:AbortSignal.timeout(45_000) })
-  if (!result.ok || !result.body) throw mediaFailure('LIKEADMIN_RESULT_UNAVAILABLE')
+  const result = await fetchLikeAdminHttps(urlString,{ redirect:'error', signal:AbortSignal.timeout(45_000) })
+  if (!result.ok) {
+    result.body.destroy()
+    throw mediaFailure('LIKEADMIN_RESULT_UNAVAILABLE')
+  }
   const chunks = []
   let size = 0
   for await (const chunk of result.body) {
@@ -67,12 +68,12 @@ export class ManagedLikeAdminMedia {
     const config = await this.repository.configuration(user.organizationId)
     if (!config) return { mode:'disabled',voices:[] }
     const prices = Object.fromEntries(Object.entries(config.quotes).map(([kind, quote]) => [kind, quote.points]))
-    return { mode:'live', voices:await this.repository.voices(user), prices }
+    return { mode:'live', voices:await this.repository.voices(user, config.origin), prices }
   }
 
   async provider(row) {
     const apiKey = await this.vault.unseal(row.secret_ciphertext,row.credential_account_id || legacyLikeAdminKeyScope(row.organization_id))
-    return this.providerFactory(readLikeAdminMediaConfig({ LIKEADMIN_MEDIA_API_KEY:apiKey }))
+    return this.providerFactory({ apiKey, origin:row.upstream_origin || LIKEADMIN_ORIGIN, timeoutMs:row.upstream_timeout_ms ?? undefined })
   }
 
   artifact(row) {
@@ -124,7 +125,7 @@ export class ManagedLikeAdminMedia {
     if (typeof text !== 'string' || !text.trim() || [...text].length > 500 || !Number.isFinite(speed) || speed < 0.5 || speed > 2) throw mediaFailure('LIKEADMIN_INPUT_INVALID',400)
     const voice = voiceId === 'likeadmin-default' ? null : await this.repository.voice(user,requireId(voiceId))
     if (!voice && voiceId !== 'likeadmin-default') throw mediaFailure('LIKEADMIN_VOICE_NOT_FOUND',404)
-    const input = { id, kind:'speech',fingerprint:hash(JSON.stringify([voiceId,text,speed])) }
+    const input = { id, kind:'speech',voiceOrigin:voice && (voice.upstream_origin || LIKEADMIN_ORIGIN),fingerprint:hash(JSON.stringify([voiceId,text,speed])) }
     const row = await this.run(user,input,async (task,provider) => {
       const { audioUrl } = await provider.synthesize({ text,voiceId:voice?.upstream_id,speed })
       return this.afterEffect(async () => {

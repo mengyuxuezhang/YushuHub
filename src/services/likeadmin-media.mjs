@@ -1,6 +1,7 @@
+import { LIKEADMIN_ORIGIN as SERVICE_ORIGIN, LIKEADMIN_TIMEOUT_MS, normalizeLikeAdminOrigin } from './likeadmin-models.mjs'
+import { fetchLikeAdminHttps, likeAdminHttpsUrl } from './likeadmin-https.mjs'
+
 const MAX_RESPONSE_BYTES = 1024 * 1024
-import { LIKEADMIN_ORIGIN as SERVICE_ORIGIN } from './likeadmin-models.mjs'
-const DEFAULT_TIMEOUT_MS = 30_000
 
 export class LikeAdminMediaError extends Error {
   constructor(code, { status, outcomeUnknown = false } = {}) {
@@ -35,11 +36,8 @@ function appResult(data) {
 }
 
 function httpsMediaUrl(value) {
-  try {
-    const url = new URL(value)
-    if (url.protocol === 'https:' && !url.username && !url.password) return url.href
-  } catch { /* Unexpected upstream response. */ }
-  throw new LikeAdminMediaError('LIKEADMIN_MEDIA_URL_INVALID')
+  try { return likeAdminHttpsUrl(value).href }
+  catch { throw new LikeAdminMediaError('LIKEADMIN_MEDIA_URL_INVALID') }
 }
 
 function safeCode(value) {
@@ -54,16 +52,18 @@ function safeCode(value) {
   return Object.hasOwn(codes, value) ? codes[value] : 'LIKEADMIN_REQUEST_FAILED'
 }
 
-export function createLikeAdminMediaProvider({ origin, apiKey }, fetchImpl = fetch) {
+export function createLikeAdminMediaProvider({ origin, apiKey, timeoutMs = LIKEADMIN_TIMEOUT_MS }, fetchImpl = fetchLikeAdminHttps) {
   if (!apiKey) return null
-  if (origin !== SERVICE_ORIGIN) throw new LikeAdminMediaError('LIKEADMIN_ORIGIN_INVALID')
+  let endpoint
+  try { endpoint = normalizeLikeAdminOrigin(origin) }
+  catch { throw new LikeAdminMediaError('LIKEADMIN_ORIGIN_INVALID') }
   async function request(path, body, { signal, effects = false } = {}) {
-    const timeout = AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
+    const timeout = AbortSignal.timeout(timeoutMs)
     const form = body instanceof FormData
     let response
     let payload
     try {
-      response = await fetchImpl(new URL(`/api/v1/${path}`, origin), {
+      response = await fetchImpl(new URL(`/api/v1/${path}`, endpoint), {
         method: 'POST',
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
         redirect: 'error',
@@ -71,7 +71,8 @@ export function createLikeAdminMediaProvider({ origin, apiKey }, fetchImpl = fet
         body: form ? body : JSON.stringify(body),
       })
       payload = await limitedJson(response)
-    } catch {
+    } catch (error) {
+      if (error.code === 'LIKEADMIN_URL_UNSAFE') throw new LikeAdminMediaError('LIKEADMIN_ORIGIN_INVALID')
       throw new LikeAdminMediaError('LIKEADMIN_RESPONSE_UNAVAILABLE', { status: response?.status, outcomeUnknown: effects })
     }
     const businessCode = payload?.error?.code

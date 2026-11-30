@@ -20,6 +20,7 @@ import { likeAdminProviderId, legacyLikeAdminKeyScope } from './likeadmin-models
 import { migrateLikeAdminConfiguration } from './likeadmin-config-migration.mjs'
 import { saveModelProviderKey } from './model-provider-keys.mjs'
 import { BUILTIN_PROTOCOLS, ProtocolManifestRegistry } from './model-invoke/protocol-manifest.mjs'
+import { updateLikeAdminProvider } from '../repositories/model-providers.mjs'
 
 test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and task restart', {
   skip: !process.env.TEST_LIKEADMIN_MYSQL_URL,
@@ -77,6 +78,10 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     drivingAudio.writeUInt16LE(2,32); drivingAudio.writeUInt16LE(16,34)
     drivingAudio.write('data',36); drivingAudio.writeUInt32LE(16_000,40)
     const sampleVideo = Buffer.from('0000001866747970','hex')
+    const official = 'https://api.likeadmin.cn'
+    const reseller = 'https://reseller.example.net'
+    const resellerKey = 'fixture.reseller-key'
+    const submitOrigins = [], pollOrigins = []
     let submits = 0
     let outcome = 'running'
     let submitUnknown = false
@@ -85,18 +90,22 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
       repository:new LikeAdminMediaRepository(pool),
       vault,
       artifactRoot:path.join(workspace,'artifacts'),
-      providerFactory:({apiKey})=>{
-        assert.equal(apiKey,'sk-fixture-likeadmin')
+      providerFactory:({apiKey,origin,timeoutMs})=>{
+        assert.equal(apiKey,origin === reseller ? resellerKey : 'sk-fixture-likeadmin')
         return {
           upload:async (_file,{name})=>`https://fixture.invalid/${name}`,
           cloneVoice:async()=>{ cloneCalls++; return {voiceId:'upstream-voice'} },
           synthesize:async ({voiceId})=>{assert.equal(voiceId,'upstream-voice');return {audioUrl:'https://fixture.invalid/speech.mp3'}},
           submitAvatar:async()=>{
             submits++
+            submitOrigins.push({origin,timeoutMs})
             if (submitUnknown) throw Object.assign(new Error('connection closed'),{code:'LIKEADMIN_RESPONSE_UNAVAILABLE',outcomeUnknown:true})
             return {taskId:`task_fixture_${submits}`}
           },
-          queryAvatar:async()=>({status:outcome,videoUrl:'https://fixture.invalid/avatar.mp4'}),
+          queryAvatar:async()=>{
+            pollOrigins.push({origin,timeoutMs})
+            return {status:outcome,videoUrl:'https://fixture.invalid/avatar.mp4'}
+          },
         }
       },
       download:async url=>url.endsWith('mp4')?sampleVideo:sampleAudio,
@@ -117,20 +126,24 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     }
     assert.deepEqual(await data(await client('')),{mode:'disabled',voices:[]})
     assert.equal((await fetch(base+'likeadmin-configuration')).status,404)
+    const updateProvider = (baseUrl,timeoutMs) => updateLikeAdminProvider(pool,org.id,
+      { id:provider.id, name:'LikeAdmin', baseUrl, status:'enabled', timeoutMs, sortOrder:120, notes:'' })
     const syntheticKey = 'sk-fixture-likeadmin'
     await pool.query(`CREATE TABLE ai_likeadmin_settings (organization_id VARCHAR(64) PRIMARY KEY, enabled BOOLEAN,
       secret_ciphertext TEXT, clone_points DECIMAL(20,6),speech_points DECIMAL(20,6),avatar_points DECIMAL(20,6))`)
     await pool.query('INSERT INTO ai_likeadmin_settings VALUES (?,1,?,11,2,5)', [
       org.id, await vault.seal(syntheticKey, legacyLikeAdminKeyScope(org.id)),
     ])
-    await migrateLikeAdminConfiguration(pool, vault, previewSecret)
-    await migrateLikeAdminConfiguration(pool, vault, previewSecret)
+    await migrateLikeAdminConfiguration(pool, vault)
+    await migrateLikeAdminConfiguration(pool, vault)
     const [[migrated]] = await pool.query('SELECT api_key,id,secret_ciphertext,provider_model_id FROM ai_model_provider_keys WHERE provider_id=?', [provider.id])
     assert.equal(migrated.api_key, '')
     assert.equal(migrated.provider_model_id, '')
     assert.doesNotMatch(migrated.secret_ciphertext,/fixture-likeadmin/)
     assert.equal((await pool.query('SELECT secret_ciphertext FROM ai_likeadmin_settings'))[0][0].secret_ciphertext, '')
     assert.deepEqual((await data(await client(''))).prices, {clone:11,speech:2,avatar:5})
+    await updateProvider(official + '/api/v1/',45_000)
+    assert.equal((await data(await client(''))).mode,'live')
     await assert.rejects(saveKey({key:syntheticKey}), /编辑现有/)
     await assert.rejects(saveKey({id:migrated.id,key:syntheticKey}), /确认/)
     await assert.rejects(saveKey({id:migrated.id,providerModelId:capabilities[0].providerModelId}), /所有模型通用/)
@@ -181,6 +194,16 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.equal(await balance(),82)
     assert.equal((await client('/avatar/'+avatarId,{},'bob')).status,404)
     assert.deepEqual(await data(await client('/projects/'+projectId,{},'bob')),[])
+    assert.deepEqual(submitOrigins,[{origin:official,timeoutMs:45_000}])
+    await updateProvider(reseller + '/api/v1',22_000)
+    assert.equal((await data(await client(''))).mode,'disabled')
+    const switchedKey = await saveKey({id:migrated.id,key:resellerKey,confirmKeyReplacement:true})
+    assert.equal(switchedKey.keyPreview,'••••-key')
+    assert.deepEqual((await data(await client(''))).voices,[])
+    const oldVoiceResponse = await client('/speech',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({id:randomUUID(),voiceId:voice.id,text:'欢迎',speed:1})})
+    assert.equal(oldVoiceResponse.status,404)
+    assert.equal(await balance(),82)
     const restarted=newService()
     await restarted.poll()
     outcome='completed'
@@ -188,6 +211,7 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     await Promise.all([restarted.poll(),newService().poll()])
     const success=(await data(await client('/projects/'+projectId)))[0]
     assert.equal(success.state,'completed')
+    assert.deepEqual(pollOrigins,[{origin:official,timeoutMs:45_000},{origin:official,timeoutMs:45_000}])
     assert.match(success.audioAssetId,/^[a-f0-9]{64}$/)
     assert.deepEqual(Buffer.from(await (await client('/avatar/'+avatarId)).arrayBuffer()),sampleVideo)
     assert.equal(await balance(),82)
@@ -197,6 +221,8 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     await data(await avatar(failedId))
     assert.equal(await balance(),77)
     await restarted.poll()
+    assert.deepEqual(submitOrigins.at(-1),{origin:reseller,timeoutMs:22_000})
+    assert.deepEqual(pollOrigins.at(-1),{origin:reseller,timeoutMs:22_000})
     assert.equal((await restarted.repository.task(alice,failedId)).state,'failed')
     assert.equal(await balance(),82)
     submitUnknown=true
@@ -212,6 +238,9 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.equal(ledger.find(row => row.request_id === avatarId).pricing_rule_id, plans.get('likeadmin.image_human').id)
     const [[keyUsage]] = await pool.query('SELECT success_count,failure_count FROM ai_model_provider_keys WHERE id=?',[migrated.id])
     assert.deepEqual([Number(keyUsage.success_count),Number(keyUsage.failure_count)],[3,1])
+    await updateProvider(official,45_000)
+    await saveKey({id:migrated.id,key:syntheticKey,confirmKeyReplacement:true})
+    assert.deepEqual((await data(await client(''))).voices,[voice])
   } finally {
     if(server) await new Promise(resolve=>server.close(resolve))
     await pool?.end()
