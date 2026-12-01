@@ -21,6 +21,7 @@ import BusinessOperationsView from "@/views/business/BusinessOperationsView.vue"
 import ClientNoticesView from "@/views/business/ClientNoticesView.vue";
 import DeliverySystemView from "@/views/delivery/DeliverySystemView.vue";
 import CustomHomepageView from "@/views/delivery/CustomHomepageView.vue";
+import DailyCheckInView from "@/views/business/DailyCheckInView.vue";
 import { moduleNavigationItems } from "./navigation";
 
 export const router = createRouter({
@@ -73,7 +74,9 @@ export const router = createRouter({
                         ? CenterSuppliersView
                         : item.path === "/homepage"
                           ? CustomHomepageView
-                    : [
+                    : item.path === "/daily-check-in"
+                      ? DailyCheckInView
+                      : [
                                 "/end-users",
                                 "/memberships",
                                 "/payments",

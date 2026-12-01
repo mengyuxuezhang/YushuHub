@@ -30,3 +30,7 @@ export const listRedeemMemberships = () => api<any[]>('/api/redeem-codes/members
 export const generateRedeemCodes = (input: Record<string, unknown>) => api<any>('/api/redeem-codes/generate', json(input))
 export const disableRedeemCode = (id: string) => api<any>(`/api/redeem-codes/${encodeURIComponent(id)}`, { method: 'DELETE' })
 export const deleteRedeemCode = (id: string) => api<any>(`/api/redeem-codes/${encodeURIComponent(id)}/delete`, { method: 'DELETE' })
+
+interface DailyCheckInSettings { enabled: boolean; rewardPoints: number }
+export const getDailyCheckInSettings = () => api<DailyCheckInSettings>('/api/daily-check-in/settings')
+export const saveDailyCheckInSettings = (settings: DailyCheckInSettings) => api<DailyCheckInSettings>('/api/daily-check-in/settings', json(settings))

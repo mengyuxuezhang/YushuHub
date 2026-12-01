@@ -1631,6 +1631,24 @@ export async function initDatabase(options = {}) {
       CONSTRAINT fk_ai_credit_ledger_user FOREIGN KEY (user_id) REFERENCES ai_end_users(id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ai_daily_check_in_settings (
+      organization_id VARCHAR(64) PRIMARY KEY,
+      enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      reward_points INT UNSIGNED NOT NULL DEFAULT 50,
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ai_daily_check_in_claims (
+      user_id VARCHAR(64) NOT NULL,
+      claim_date DATE NOT NULL,
+      reward_points INT UNSIGNED NOT NULL,
+      PRIMARY KEY (user_id, claim_date),
+      CONSTRAINT fk_ai_daily_check_in_user FOREIGN KEY (user_id) REFERENCES ai_end_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `)
+
   await ensureColumn('ai_credit_ledger', 'upstream_log_id', 'VARCHAR(80) NOT NULL DEFAULT "" AFTER cost_usd')
   await ensureColumn('ai_credit_ledger', 'upstream_quota', 'INT NOT NULL DEFAULT 0 AFTER upstream_log_id')
   await ensureColumn('ai_credit_ledger', 'provider_id', 'VARCHAR(64) NOT NULL DEFAULT "" AFTER upstream_quota')

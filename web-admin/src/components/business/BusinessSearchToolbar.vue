@@ -9,7 +9,7 @@ const props = defineProps<{
   b: ReturnType<typeof useBusinessOperations>
 }>()
 
-const creditTypeNames: Record<string, string> = { recharge: '充值', consume: '消费', redeem: '兑换', adjust: '人工调整', admin_adjust: '人工调整', membership: '会员权益', refund: '退款' }
+const creditTypeNames: Record<string, string> = { recharge: '充值', consume: '消费', redeem: '兑换', adjust: '人工调整', admin_adjust: '人工调整', membership: '会员权益', refund: '退款', daily_check_in: '每日签到' }
 const fields: Record<string, SearchFieldOption[]> = {
   'end-users': [{ value: 'all', label: '全部字段' }, { value: 'user', label: '账号 / 姓名 / 邮箱' }, { value: 'userId', label: '用户 ID' }, { value: 'source', label: '来源组织 / 项目 / 设备' }],
   memberships: [{ value: 'all', label: '全部字段' }, { value: 'name', label: '会员卡名称' }, { value: 'id', label: '会员卡 ID' }, { value: 'level', label: '等级' }, { value: 'benefit', label: '权益与说明' }],

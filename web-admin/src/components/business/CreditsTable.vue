@@ -3,7 +3,7 @@ import { UserRound } from '@lucide/vue'
 import { creditLedgerSourceLabel } from '@/utils/credit-ledger-source'
 import BusinessPagination from '@/components/business/BusinessPagination.vue'
 defineProps<{ b: any }>()
-const creditTypeNames: Record<string, string> = { recharge: '充值', consume: '消费', redeem: '兑换', adjust: '人工调整', admin_adjust: '人工调整', membership: '会员权益', refund: '退款' }
+const creditTypeNames: Record<string, string> = { recharge: '充值', consume: '消费', redeem: '兑换', adjust: '人工调整', admin_adjust: '人工调整', membership: '会员权益', refund: '退款', daily_check_in: '每日签到' }
 </script>
 
 <template>
