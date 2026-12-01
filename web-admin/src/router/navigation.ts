@@ -35,6 +35,7 @@ export interface NavigationItem {
   subtitle: string;
   icon: Component;
   permissions?: string[];
+  actionPermissions?: string[];
   phase?: string;
   officialCenterOnly?: boolean;
 }
@@ -65,6 +66,7 @@ export const navigationSections: NavigationSection[] = [
         subtitle: "专家配置、依赖和分发",
         icon: Bot,
         permissions: ["curated_agents.view"],
+        actionPermissions: ["curated_agents.manage", "curated_agents.publish", "curated_agents.distribute"],
         phase: "P3",
       },
       {
@@ -73,6 +75,7 @@ export const navigationSections: NavigationSection[] = [
         subtitle: "技能版本、发布和分发",
         icon: Sparkles,
         permissions: ["curated_skills.view"],
+        actionPermissions: ["curated_skills.manage", "curated_skills.publish", "curated_skills.distribute", "curated_skills.audit"],
         phase: "P3",
       },
       {
@@ -89,6 +92,7 @@ export const navigationSections: NavigationSection[] = [
         subtitle: "MCP 配置、版本和分发",
         icon: Boxes,
         permissions: ["curated_mcps.view"],
+        actionPermissions: ["curated_mcps.manage", "curated_mcps.publish", "curated_mcps.distribute"],
         phase: "P3",
       },
     ],
@@ -157,6 +161,7 @@ export const navigationSections: NavigationSection[] = [
         subtitle: "角色模板和权限授权",
         icon: ShieldCheck,
         permissions: ["permissions.manage"],
+        actionPermissions: ["user_groups.manage"],
         phase: "P5",
       },
       {
@@ -175,8 +180,8 @@ export const navigationSections: NavigationSection[] = [
     items: [
       { path: "/departments", title: "部门管理", subtitle: "维护部门与成员归属", icon: Building2, permissions: ["end_users.manage"], phase: "P7" },
       { path: "/vendor-cost", title: "成本看板", subtitle: "厂商成本、部门分布与调用明细", icon: CreditCard, permissions: ["vendor_cost.view"], phase: "P7" },
-      { path: "/user-usage", title: "用户使用报表", subtitle: "用户用量、模型分布与消耗趋势", icon: Bell, permissions: ["user_usage.view"], phase: "P7" },
-      { path: "/notices", title: "消息推送", subtitle: "通知、公告和活动", icon: Bell, permissions: ["client_notices.view"], phase: "P7" },
+      { path: "/user-usage", title: "用户使用报表", subtitle: "用户用量、模型分布与消耗趋势", icon: Bell, permissions: ["user_usage.view"], actionPermissions: ["user_usage.export"], phase: "P7" },
+      { path: "/notices", title: "消息推送", subtitle: "通知、公告和活动", icon: Bell, permissions: ["client_notices.view"], actionPermissions: ["client_notices.publish"], phase: "P7" },
       {
         path: "/end-users",
         title: "终端用户",

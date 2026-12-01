@@ -3,7 +3,6 @@ import * as api from '@/api/organization'
 import { toUserMessage } from '@/api/client'
 import { useFeedbackStore } from '@/stores/feedback'
 import type { AdminAccount, PermissionItem, RoleTemplate, UserGroup } from '@/types/organization'
-import { isPermissionGroupFullySelected, togglePermissionGroupSelection } from '@/utils/permission-selection'
 
 export function usePermissions() {
   const feedback = useFeedbackStore()
@@ -12,7 +11,6 @@ export function usePermissions() {
   const groups = ref<UserGroup[]>([])
   const accounts = ref<AdminAccount[]>([])
   const activeTab = ref<'roles' | 'groups'>('roles')
-  const permissionSearch = ref('')
   const listSearch = ref('')
   const listSearchField = ref('all')
   const appliedListSearch = ref('')
@@ -26,16 +24,6 @@ export function usePermissions() {
   const groupError = ref('')
   const form = reactive({ id: '', name: '', description: '', baseRole: 'agent', status: 'enabled', sortOrder: 0, permissionKeys: [] as string[] })
   const groupForm = reactive({ id: '', name: '', description: '', status: 'enabled', userIds: [] as string[], permissionKeys: [] as string[] })
-  const groupedCatalog = computed(() => {
-    const query = permissionSearch.value.toLowerCase()
-    const map = new Map<string, PermissionItem[]>()
-    for (const permission of catalog.value.filter((item) => !query || [item.key, item.name, item.description].join(' ').toLowerCase().includes(query))) {
-      const group = permission.group || '其他'
-      if (!map.has(group)) map.set(group, [])
-      map.get(group)!.push(permission)
-    }
-    return [...map.entries()]
-  })
   const filteredTemplates = computed(() => {
     const query = appliedListSearch.value.toLowerCase()
     return templates.value.filter((item) => (listStatus.value === 'all' || item.status === listStatus.value) && (!query || ({ name: [item.name], id: [item.id], description: [item.description], baseRole: [item.baseRole] }[appliedListSearchField.value] || [item.name, item.id, item.description, item.baseRole]).some((value) => String(value || '').toLowerCase().includes(query))))
@@ -69,12 +57,6 @@ export function usePermissions() {
       permissionKeys: [...template.permissionKeys],
     })
     errorMessage.value = ''; drawerOpen.value = true
-  }
-  function isGroupFullySelected(items: PermissionItem[]) {
-    return isPermissionGroupFullySelected(form.permissionKeys, items)
-  }
-  function togglePermissionGroup(items: PermissionItem[]) {
-    form.permissionKeys = togglePermissionGroupSelection(form.permissionKeys, items)
   }
   async function save() {
     if (saving.value) return
@@ -133,5 +115,5 @@ export function usePermissions() {
     } catch (error) { feedback.notify(toUserMessage(error), 'error') }
   }
   onMounted(load)
-  return { catalog, templates, groups, accounts, activeTab, permissionSearch, listSearch, listSearchField, listStatus, saving, groupSaving, drawerOpen, groupDrawerOpen, errorMessage, groupError, form, groupForm, groupedCatalog, filteredTemplates, filteredGroups, load, openCreate, openEdit, isGroupFullySelected, togglePermissionGroup, save, createGroup, openGroup, saveGroup, removeGroup, removeRole, submitListSearch, resetListSearch }
+  return { catalog, templates, groups, accounts, activeTab, listSearch, listSearchField, listStatus, saving, groupSaving, drawerOpen, groupDrawerOpen, errorMessage, groupError, form, groupForm, filteredTemplates, filteredGroups, load, openCreate, openEdit, save, createGroup, openGroup, saveGroup, removeGroup, removeRole, submitListSearch, resetListSearch }
 }

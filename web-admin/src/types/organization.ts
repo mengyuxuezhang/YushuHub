@@ -7,7 +7,7 @@ export interface Organization extends OrganizationExpiry { id: string; name: str
 export interface OrganizationAudit { id: string; actorUserId: string; eventType: string; targetType: string; targetId: string; detail: Record<string, unknown>; createdAt: string }
 export interface AdminAccount { id: string; username: string; displayName: string; roleTemplateId: string; primaryOrganizationId: string; dataScope: DataScope | ''; status: 'enabled' | 'disabled'; createdAt?: string; updatedAt?: string }
 export interface RoleTemplate { id: string; organizationId: string; name: string; description: string; baseRole: string; status: 'enabled' | 'disabled'; sortOrder: number; systemBuiltin: boolean; editable?: boolean; deletable?: boolean; permissionKeys: string[] }
-export interface PermissionItem { key: string; name: string; description?: string; group?: string }
+export interface PermissionItem { key: string; name: string; description?: string; group?: string; officialCenterOnly?: boolean }
 export interface UserGroup { id: string; organizationId: string; name: string; description: string; status: 'enabled' | 'disabled'; sortOrder: number; memberCount: number }
 export interface UserGroupMembers { group: UserGroup; users: AdminAccount[]; userIds: string[] }
 export interface UserGroupPermissions { group: UserGroup; permissionKeys: string[] }

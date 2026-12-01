@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Plus, Search, ShieldCheck, Trash2, X } from '@lucide/vue'
+import { Plus, ShieldCheck, Trash2, X } from '@lucide/vue'
 import GroupDrawer from '@/components/organizations/GroupDrawer.vue'
+import MenuPermissionPicker from '@/components/organizations/MenuPermissionPicker.vue'
 import SearchToolbar from '@/components/common/SearchToolbar.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import { usePermissions } from '@/composables/organizations/usePermissions'
 
 const {
   accounts, activeTab, catalog, drawerOpen, errorMessage, filteredGroups, filteredTemplates,
-  form, groupDrawerOpen, groupError, groupForm, groupedCatalog, groupSaving, listSearch,
-  listSearchField, listStatus, permissionSearch, saving, createGroup, isGroupFullySelected,
+  form, groupDrawerOpen, groupError, groupForm, groupSaving, listSearch,
+  listSearchField, listStatus, saving, createGroup,
   openCreate, openEdit, openGroup, removeGroup, removeRole, resetListSearch, save, saveGroup,
-  submitListSearch, togglePermissionGroup,
+  submitListSearch,
 } = usePermissions()
 const groupName = ref('')
 const searchFields = computed(() => activeTab.value === 'roles'
@@ -50,7 +51,10 @@ async function submitGroup() { await createGroup(groupName.value); groupName.val
         <header class="drawer-header"><div><span class="eyebrow">Position template</span><h2>{{ form.id ? '编辑岗位模板' : '新建岗位模板' }}</h2></div><button class="icon-button" @click="drawerOpen = false"><X :size="18" /></button></header>
         <div class="drawer-body">
           <section class="form-section"><div class="form-grid-v2"><label><span>模板名称</span><input v-model.trim="form.name" /></label><label><span>状态</span><select v-model="form.status"><option value="enabled">启用</option><option value="disabled">停用</option></select></label></div><label><span>岗位说明</span><textarea v-model.trim="form.description" rows="3" /></label></section>
-          <section class="form-section permission-picker"><div class="search-control"><Search :size="16" /><input v-model="permissionSearch" placeholder="搜索权限名称或说明" /></div><div v-for="[group, items] in groupedCatalog" :key="group" class="permission-group"><h3><span>{{ group }} <small>{{ items.filter(x => form.permissionKeys.includes(x.key)).length }}/{{ items.length }}</small></span><button type="button" class="text-button" @click="togglePermissionGroup(items)">{{ isGroupFullySelected(items) ? '清空本组' : '全选本组' }}</button></h3><label v-for="item in items" :key="item.key"><input v-model="form.permissionKeys" type="checkbox" :value="item.key" /><span><strong>{{ item.name }}</strong><small>{{ item.description || item.key }}</small></span></label></div></section>
+          <section class="form-section">
+            <h3>菜单权限</h3>
+            <MenuPermissionPicker v-model="form.permissionKeys" :catalog="catalog" />
+          </section>
           <p v-if="errorMessage" class="drawer-error">{{ errorMessage }}</p>
         </div>
         <footer class="drawer-footer"><span>{{ form.permissionKeys.length }} 项已选权限</span><button class="primary-button" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存岗位模板' }}</button></footer>
