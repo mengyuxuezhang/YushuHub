@@ -4620,13 +4620,16 @@ async function listBuildsForUser(user, options = {}) {
   })
   const ownerUserId = user.organizationContext?.legacyOwnerUserId || user.id
   const platform = user.organizationContext?.dataScope === 'platform'
+  const columns = options.view === 'list' || options.view === 'summary'
+    ? buildStatusColumns('b.', { includeLog: options.view === 'list' })
+    : 'b.*'
   let sql = platform
-    ? `SELECT ${options.view === 'list' ? buildStatusColumns('b.') : 'b.*'}, p.app_name AS project_name, p.client_mode AS project_client_mode, u.username AS owner_username, u.display_name AS owner_display_name, u.role AS owner_role,
+    ? `SELECT ${columns}, p.app_name AS project_name, p.client_mode AS project_client_mode, u.username AS owner_username, u.display_name AS owner_display_name, u.role AS owner_role,
         CASE WHEN b.owner_user_id = ? AND (b.center_supplier_id IS NULL OR b.center_supplier_id = '') THEN 1 ELSE 0 END AS can_operate
        FROM ai_builds b
        LEFT JOIN ai_projects p ON p.id = b.project_id
        LEFT JOIN ai_users u ON u.id = b.owner_user_id`
-    : `SELECT ${options.view === 'list' ? buildStatusColumns('b.') : 'b.*'}, p.app_name AS project_name, p.client_mode AS project_client_mode, u.username AS owner_username, u.display_name AS owner_display_name, u.role AS owner_role,
+    : `SELECT ${columns}, p.app_name AS project_name, p.client_mode AS project_client_mode, u.username AS owner_username, u.display_name AS owner_display_name, u.role AS owner_role,
         1 AS can_operate
        FROM ai_builds b
        LEFT JOIN ai_projects p ON p.id = b.project_id

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildStatusColumns, compactBuildStatus } from './build-status-view.mjs'
 import { remoteBuildMetadataPatch } from './build-record-sync.mjs'
+import { buildLogUpdate } from './build-log-cursor.mjs'
 
 test('multi-megabyte branding is omitted while status, logs and artifact integrity metadata survive', () => {
   const asset = 'data:image/png;base64,' + 'a'.repeat(1_900_000)
@@ -25,7 +26,28 @@ test('status SQL projects known metadata instead of selecting the entire brand',
   assert(sql.includes('JSON_OBJECT('))
   assert(sql.includes("JSON_EXTRACT(b.brand_json, '$.sourceProjectId')"))
   assert(!sql.includes('logoUrl'))
+  assert(sql.split(', ').includes('b.log'))
+  assert(!buildStatusColumns('b.', { includeLog: false }).split(', ').includes('b.log'))
   assert.throws(() => buildStatusColumns('untrusted;'))
+})
+
+test('log cursors handle appends, rollover, and changes of attempt', () => {
+  const log = Array.from({ length: 8000 }, (_, index) => `compile ${index}：成功\n`).join('').slice(-120000)
+  const row = { log, started_at: '2026-12-01 10:00:00' }
+  const first = buildLogUpdate(row, 'build-1')
+  assert.equal(first.reset, true)
+  assert.equal(first.text, log)
+  assert.equal(buildLogUpdate(row, 'build-1', first.cursor).text, '')
+  const addition = 'uploading build 64%\n'
+  row.log = (log + addition).slice(-120000)
+  const update = buildLogUpdate(row, 'build-1', first.cursor)
+  assert.equal(update.reset, false)
+  assert.equal(update.text, addition)
+  assert.equal((log + update.text).slice(-update.length), row.log)
+  assert.equal(buildLogUpdate({ ...row, started_at: null }, 'build-1', first.cursor).reset, true)
+  assert.equal(buildLogUpdate(row, 'build-2', first.cursor).reset, true)
+  assert.equal(buildLogUpdate({ ...row, log: 'replacement' }, 'build-1', first.cursor).reset, true)
+  assert.equal(buildLogUpdate({ ...row, log: 'x' + log.slice(1) }, 'build-1', first.cursor).reset, true)
 })
 
 test('metadata-only refresh does not rewrite a complete local brand or discard its images', () => {

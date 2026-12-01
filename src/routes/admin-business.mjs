@@ -16,6 +16,8 @@ import { resolvePublicUrlsForRequest } from '../utils/public-url.mjs'
 import { annotateWorkerSourceStatus } from '../services/worker-scheduling.mjs'
 import { projectDownloadInfo } from '../services/project-downloads.mjs'
 import { compactBuildList } from '../services/build-list-view.mjs'
+import { buildLogUpdate } from '../services/build-log-cursor.mjs'
+import { readBuildLog } from '../repositories/build-logs.mjs'
 
 export function registerAdminBusinessRoutes(app, deps) {
   const {
@@ -29,6 +31,7 @@ export function registerAdminBusinessRoutes(app, deps) {
     upsertProject,
     deleteProject,
     listBuildsForUser,
+    database = db,
     listVisibleWorkers,
     getSourceVersionInfo,
     diagnosticsInfo,
@@ -128,7 +131,22 @@ export function registerAdminBusinessRoutes(app, deps) {
   app.get('/api/builds', requireAuth, requireAnyPermission(['builds.create', 'builds.publish'], '构建发布'), async (req, res, next) => {
     try {
       const result = await listBuildsForUser(req.user, { ...req.query, sync: req.query.sync === 'background' ? 'background' : req.query.sync !== '0' })
-      res.json({ success: true, data: req.query.view === 'list' ? compactBuildList(result) : result })
+      const { view } = req.query
+      res.json({ success: true, data: view === 'list' || view === 'summary' ? compactBuildList(result, { includeLog: view === 'list' }) : result })
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  app.get('/api/builds/:id/log', requireAuth, requireAnyPermission(['builds.create', 'builds.publish'], '构建发布'), async (req, res, next) => {
+    try {
+      const { id } = req.params
+      const row = await readBuildLog(database(), req.user, id)
+      if (!row) {
+        res.status(404).json({ success: false, error: '构建任务不存在' })
+        return
+      }
+      res.json({ success: true, data: buildLogUpdate(row, id, req.query.cursor) })
     } catch (err) {
       next(err)
     }

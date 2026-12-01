@@ -6,8 +6,9 @@ import { projectVersionState } from '@/utils/project-version'
 import { buildClientModeLabel, buildExecutionLabel, buildReleaseLabel } from '@/utils/build-records'
 import { deliverySearchValues, useDeliverySystem } from '@/composables/delivery/useDeliverySystem'
 import BuildTable from '@/components/delivery/BuildTable.vue'
+import BuildLogDrawer from '@/components/delivery/BuildLogDrawer.vue'
 import { createPinia } from 'pinia'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 
 const ok = (data: unknown) => Promise.resolve(new Response(JSON.stringify({ success: true, data }), { status: 200, headers: { 'content-type': 'application/json' } }))
 
@@ -57,7 +58,34 @@ describe('delivery and system API contracts', () => {
   it('serializes explicit build fields and status into the paged list request', async () => {
     const f = vi.spyOn(globalThis, 'fetch').mockImplementation(() => ok({ items: [], page: 1, pageSize: 20, total: 0, totalPages: 1 }))
     await listBuildPage({ search: '3.0.0', searchField: 'version', status: 'succeeded', page: 2, pageSize: 20 })
-    expect(String(f.mock.calls[0][0])).toBe('/api/builds?page=2&pageSize=20&search=3.0.0&searchField=version&status=succeeded&sync=background&view=list')
+    expect(String(f.mock.calls[0][0])).toBe('/api/builds?page=2&pageSize=20&search=3.0.0&searchField=version&status=succeeded&sync=background&view=summary')
+  })
+
+  it('fetches one log on open, appends deltas, and stops on close', async () => {
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(url => String(url).includes('?cursor=')
+      ? ok({ cursor: 'next', text: 'done', reset: false, length: 10 })
+      : ok({ cursor: 'first', text: 'start\n', reset: true, length: 6 }))
+    const open = ref(false)
+    const host = document.createElement('div')
+    const app = createApp({
+      setup: () => () => h(BuildLogDrawer, { open: open.value, build: { id: 'build/a', status: 'running' }, stage: '构建中', percent: 15 }),
+    })
+    app.mount(host)
+    try {
+      expect(request).not.toHaveBeenCalled()
+      open.value = true
+      await vi.waitFor(() => expect(host.querySelector('pre')?.textContent).toBe('start\n'))
+      expect(request.mock.calls[0][0]).toBe('/api/builds/build%2Fa/log')
+      Array.from(host.querySelectorAll('button')).find(button => button.textContent?.includes('刷新'))?.click()
+      await vi.waitFor(() => expect(host.querySelector('pre')?.textContent).toBe('start\ndone'))
+      expect(request.mock.calls[1][0]).toBe('/api/builds/build%2Fa/log?cursor=first')
+      open.value = false
+      await nextTick()
+      expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true)
+      expect(host.querySelector('pre')).toBeNull()
+    } finally {
+      app.unmount()
+    }
   })
 
   it('creates encoded download links and selects the installer as the primary artifact', () => {

@@ -40,11 +40,19 @@ export const deleteProject = (id: string) =>
   api<any>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const uploadProjectAsset = (filename: string, dataUrl: string) =>
   api<{ url: string }>("/api/uploads", json({ filename, dataUrl }));
-export const listBuilds = () => api<any[]>("/api/builds?sync=background&view=list");
+export const listBuilds = () => api<any[]>("/api/builds?sync=background&view=summary");
 export const listBuildPage = (query: PageQuery = {}) => {
   const suffix = pageQueryString(query);
-  return api<PageResult<any>>(`/api/builds${suffix ? `${suffix}&` : "?"}sync=background&view=list`);
+  return api<PageResult<any>>(`/api/builds${suffix ? `${suffix}&` : "?"}sync=background&view=summary`);
 };
+export interface BuildLogUpdate {
+  cursor: string;
+  text: string;
+  reset: boolean;
+  length: number;
+}
+export const getBuildLog = (id: string, cursor = '', signal?: AbortSignal) =>
+  api<BuildLogUpdate>(`/api/builds/${encodeURIComponent(id)}/log${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, { signal });
 export const listWorkers = () => api<any[]>("/api/workers");
 export const getAgentSourceVersion = (fullHistory = false) =>
   api<AgentSourceVersionInfo>(`/api/source-version${fullHistory ? '?history=all' : ''}`);

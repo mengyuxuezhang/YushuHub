@@ -187,9 +187,42 @@ test('compact build lists exclude embedded images without losing logs, permissio
     assert.deepEqual(rows[0], { ...record, brand: { clientMode: 'personal' } })
     if (paged) assert.equal(res.body.data.total, 1)
     assert.equal(record.brand.logoUrl, 'data:image/png;base64,large')
+    await handler({ query: { view: 'summary' }, user: {} }, res, error => { throw error })
+    const summary = paged ? res.body.data.items[0] : res.body.data[0]
+    assert.equal('log' in summary, false)
+    assert.deepEqual(summary.files, record.files)
+    assert.equal(summary.canOperate, false)
     await handler({ query: {}, user: {} }, res, error => { throw error })
     assert.equal(res.body.data, original)
   }
+})
+
+test('build log reads use list visibility and only return changes to the redacted log', async () => {
+  const { app, routes } = captureRoutes()
+  const row = { log: 'GROK_BINARY ready\n', started_at: '2026-12-01 10:00:00' }
+  registerAdminBusinessRoutes(app, {
+    database: () => ({ query: async (sql, params) => {
+      assert.match(sql, /SELECT log, started_at FROM ai_builds/)
+      if (/owner_user_id/.test(sql)) return [params[1] === 'owner' ? [row] : []]
+      assert.deepEqual(params, ['build-1'])
+      return [[row]]
+    } }),
+  })
+  const handler = routes.find(r => r.path === '/api/builds/:id/log').handlers.at(-1)
+  const request = { params: { id: 'build-1' }, user: { id: 'staff', organizationContext: { legacyOwnerUserId: 'owner' } }, query: {} }
+  const res = responseRecorder()
+  await handler(request, res, error => { throw error })
+  assert.equal(res.body.data.text, 'AGENT_RUNTIME_BINARY ready\n')
+  request.query.cursor = res.body.data.cursor
+  row.log += 'progress 20%\n'
+  await handler(request, res, error => { throw error })
+  assert.equal(res.body.data.text, 'progress 20%\n')
+  assert.equal(res.body.data.reset, false)
+  await handler({ ...request, user: { id: 'another-owner' } }, res, error => { throw error })
+  assert.equal(res.statusCode, 404)
+  const platform = responseRecorder()
+  await handler({ ...request, user: { id: 'admin', organizationContext: { dataScope: 'platform' } } }, platform, error => { throw error })
+  assert.equal(platform.statusCode, 200)
 })
 
 test('end-user list forwards explicit field search without changing actor scope', async () => {

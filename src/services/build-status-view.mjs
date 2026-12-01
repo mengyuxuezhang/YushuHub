@@ -2,10 +2,10 @@ const COLUMNS = 'id project_id owner_user_id organization_id requested_by versio
 
 // Select the metadata needed by status/list consumers without reading embedded
 // branding images from MySQL. The complete brand remains stored for packaging.
-export function buildStatusColumns(prefix = '') {
+export function buildStatusColumns(prefix = '', { includeLog = true } = {}) {
   if (!['', 'b.'].includes(prefix)) throw new Error('Invalid build table prefix')
   const brand = `${prefix}brand_json`
-  return [...COLUMNS.map(column => prefix + column), `JSON_OBJECT(
+  return [...COLUMNS.filter(column => includeLog || column !== 'log').map(column => prefix + column), `JSON_OBJECT(
     'clientMode', 'personal',
     'sourceBuildId', JSON_UNQUOTE(JSON_EXTRACT(${brand}, '$.sourceBuildId')),
     'sourceProjectId', JSON_UNQUOTE(JSON_EXTRACT(${brand}, '$.sourceProjectId'))
