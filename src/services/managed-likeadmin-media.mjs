@@ -5,7 +5,7 @@ import { createLikeAdminMediaProvider } from './likeadmin-media.mjs'
 import { fetchLikeAdminHttps } from './likeadmin-https.mjs'
 import { BufferSource, Input, MP3, WAVE } from 'mediabunny'
 import { mediaFailure } from '../repositories/likeadmin-media.mjs'
-import { legacyLikeAdminKeyScope, LIKEADMIN_ORIGIN } from './likeadmin-models.mjs'
+import { legacyLikeAdminKeyScope, LIKEADMIN_AVATAR_AUDIO_SECONDS, LIKEADMIN_MODELS, LIKEADMIN_ORIGIN } from './likeadmin-models.mjs'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const maxSpeech = 20 * 1024 * 1024
@@ -15,6 +15,7 @@ const status = row => ({ id: row.id, state: row.state, points: Number(row.points
 const userOf = row => ({ id: row.user_id, organizationId: row.organization_id })
 const quote = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1_000_000 && Number(value.toFixed(6)) === value
 const requireId = id => { if (typeof id !== 'string' || !uuid.test(id)) throw mediaFailure('LIKEADMIN_INPUT_INVALID',400); return id }
+const avatarModels = LIKEADMIN_MODELS.filter(model => model.kind === 'avatar')
 
 function imageType(bytes) {
   if (bytes?.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))) return { name: 'portrait.png', mimeType: 'image/png' }
@@ -28,12 +29,14 @@ function audioType(bytes) {
   throw mediaFailure('LIKEADMIN_AUDIO_INVALID',400)
 }
 
-async function usableDrivingAudio(bytes, mimeType) {
+async function drivingAudioDuration(bytes, mimeType) {
   const input = new Input({ source:new BufferSource(bytes), formats:[mimeType === 'audio/wav' ? WAVE : MP3] })
   try {
     const tracks = await input.getTracks()
     const duration = await input.computeDuration()
-    if (tracks.length !== 1 || tracks[0].type !== 'audio' || !Number.isFinite(duration) || duration < 0.5 || duration > 30) throw new Error()
+    if (tracks.length !== 1 || tracks[0].type !== 'audio' || !Number.isFinite(duration) ||
+      duration < LIKEADMIN_AVATAR_AUDIO_SECONDS.min || duration > LIKEADMIN_AVATAR_AUDIO_SECONDS.max) throw new Error()
+    return duration
   } catch { throw mediaFailure('LIKEADMIN_AUDIO_INVALID',400) }
   finally { input.dispose() }
 }
@@ -64,11 +67,25 @@ export class ManagedLikeAdminMedia {
     this.download = download
   }
 
-  async clientStatus(user) {
+  async clientStatus(user, durationPricing = false) {
     const config = await this.repository.configuration(user.organizationId)
     if (!config) return { mode:'disabled',voices:[] }
-    const prices = Object.fromEntries(Object.entries(config.quotes).map(([kind, quote]) => [kind, quote.points]))
-    return { mode:'live', voices:await this.repository.voices(user, config.origin), prices }
+    const { clone, speech, avatar } = config.quotes
+    const status = { mode:'live', voices:await this.repository.voices(user, config.origin) }
+    if (avatar.meter === 'request') return { ...status, prices:{ clone:clone.points, speech:speech.points, avatar:avatar.points } }
+    // Older clients must stop before synthesizing narration if they cannot quote an avatar by duration.
+    if (!durationPricing) return status
+    return { ...status, prices:{ clone:clone.points, speech:speech.points },
+      avatarPricing:{ pointsPerSecond:avatar.points, minSeconds:LIKEADMIN_AVATAR_AUDIO_SECONDS.min, maxSeconds:LIKEADMIN_AVATAR_AUDIO_SECONDS.max } }
+  }
+
+  async avatarQuote(user, audio) {
+    const avatarDurationSec = await drivingAudioDuration(audio, audioType(audio).mimeType)
+    const config = await this.repository.configuration(user.organizationId, { kinds:avatarModels, avatarDurationSec })
+    if (!config) throw mediaFailure('LIKEADMIN_DISABLED')
+    const { meter, points, durationSec } = config.quotes.avatar
+    if (meter !== 'audio_seconds') throw mediaFailure('LIKEADMIN_PRICE_CHANGED')
+    return { points, durationSec }
   }
 
   async provider(row) {
@@ -140,13 +157,14 @@ export class ManagedLikeAdminMedia {
     return readFile(this.artifact(row))
   }
 
-  async avatar(user,{ id, projectId, confirmedPoints, image, audio }) {
+  async avatar(user,{ id, projectId, confirmedPoints, confirmedMeter, image, audio }) {
     requireId(id); requireId(projectId)
-    if (!quote(confirmedPoints)) throw mediaFailure('LIKEADMIN_INPUT_INVALID',400)
+    if (!quote(confirmedPoints) || (confirmedMeter !== undefined && confirmedMeter !== 'audio_seconds')) throw mediaFailure('LIKEADMIN_INPUT_INVALID',400)
     const picture = imageType(image)
     const speech = audioType(audio)
-    await usableDrivingAudio(audio, speech.mimeType)
-    const input = {id,kind:'avatar',projectId,confirmedPoints,audioAssetId:hash(audio),fingerprint:hash(JSON.stringify([projectId,hash(image),hash(audio)]))}
+    const avatarDurationSec = await drivingAudioDuration(audio, speech.mimeType)
+    const input = {id,kind:'avatar',projectId,confirmedPoints,confirmedMeter,avatarDurationSec,
+      audioAssetId:hash(audio),fingerprint:hash(JSON.stringify([projectId,hash(image),hash(audio)]))}
     const row = await this.run(user,input,async (task,provider) => {
       const [portraitUrl,audioUrl] = await Promise.all([provider.upload(image,picture),provider.upload(audio,speech)])
       const { taskId } = await provider.submitAvatar({ portraitUrl,audioUrl,mode:'fast' })

@@ -72,7 +72,7 @@ function optionLabel(option: MembershipPricingOption) {
 function unitLabel(item: PricingComponent) {
   if (['input_tokens', 'output_tokens', 'cached_tokens'].includes(item.meter)) return '每百万 Token'
   if (item.meter === 'billable_characters') return '每千计费字符'
-  if (item.meter === 'audio_seconds') return '每分钟'
+  if (item.meter === 'audio_seconds') return item.unitSize === 1 ? '每秒' : '每分钟'
   if (item.meter === 'image') return '每张'
   if (item.meter === 'additional_input_images') return '每张额外参考图'
   if (item.meter === 'resource_activation' || item.meter === 'request') return '每次'
@@ -118,8 +118,8 @@ function unitLabel(item: PricingComponent) {
                 <label v-if="!imageTask && !likeAdmin"><span>扣费阶段</span><select v-model="item.phase"><option value="request">请求</option><option value="preview">试听</option><option value="activation">首次启用</option><option value="usage">实际用量</option></select></label>
                 <label v-if="!imageTask && item.meter==='image'"><span>图片规格</span><select v-model="item.dimensions.resolution"><option value="1K">1K</option><option value="1.5K">1.5K</option><option value="2K">2K</option></select></label>
                 <label v-if="!imageTask"><span>套餐</span><select v-model="item.pricingCardId"><option value="">请选择套餐</option><option v-for="option in membershipOptions" :key="option.id" :value="option.id" :disabled="!option.usable">{{ optionLabel(option) }}</option></select><small v-if="!membershipOptions.some(option => option.usable)">请先在会员卡中设置价格与赠送积分。</small></label>
-                <label><span>厂商成本（人民币）</span><input v-model.number="item.costAmount" type="number" min="0" step="0.000001" /></label>
-                <label><span>销售价格（人民币）</span><input v-model.number="item.salePriceCny" type="number" min="0" step="0.000001" /><small>按{{ unitLabel(item) }}计费。</small></label>
+                <label><span>厂商成本（{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '元/秒' : '人民币' }}）</span><input v-model.number="item.costAmount" type="number" min="0" step="0.000001" /></label>
+                <label><span>销售价格（{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '元/秒' : '人民币' }}）</span><input v-model.number="item.salePriceCny" type="number" min="0" step="0.000001" /><small>{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '按实际驱动音频时长计费。' : `计费单位为${unitLabel(item)}。` }}</small></label>
                 <label><span>积分（自动计算）</span><output class="points-output">{{ calculatedPoints(item) }}</output><small v-if="unitPriceOf(item) !== null">积分 = 销售价格 ÷ {{ formatUnitPriceCny(unitPriceOf(item)) }}</small><small v-else>选择有效套餐后自动计算。</small></label>
               </div>
 

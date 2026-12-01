@@ -3,6 +3,7 @@ import { likeAdminHttpsUrl } from './likeadmin-https.mjs'
 
 export const LIKEADMIN_ORIGIN = 'https://api.likeadmin.cn'
 export const LIKEADMIN_TIMEOUT_MS = 30_000
+export const LIKEADMIN_AVATAR_AUDIO_SECONDS = Object.freeze({ min: 0.5, max: 30 })
 
 export function normalizeLikeAdminOrigin(value) {
   try {
@@ -27,11 +28,17 @@ export const likeAdminAccountId = providerId => `${providerId}-account`
 export const legacyLikeAdminKeyScope = organizationId => `likeadmin-media:${organizationId}`
 export const maskLikeAdminKey = key => `••••${key.slice(-4)}`
 
-export function assertLikeAdminPlan(plan) {
+export function assertLikeAdminPlan(plan, { allowLegacyAvatar = false } = {}) {
   const [item] = plan.components
-  if (plan.components.length !== 1 || item.meter !== 'request' || item.phase !== 'request' ||
-      item.unitSize !== 1 || item.minimumUnits > 1 || Object.keys(item.dimensions).length || item.status !== 'enabled' ||
-      item.salePoints > 1_000_000) {
+  const avatar = plan.taskType === 'video_generation'
+  const duration = avatar && item?.meter === 'audio_seconds'
+  const validMeter = duration
+    ? item.phase === 'request' && item.rounding === 'none' && item.minimumUnits === 0 &&
+      item.salePoints * LIKEADMIN_AVATAR_AUDIO_SECONDS.max <= 1_000_000
+    : (!avatar || allowLegacyAvatar) && item?.meter === 'request' && item.phase === 'request' && item.minimumUnits <= 1
+  if (!validMeter || plan.components.length !== 1 || item.unitSize !== 1 ||
+      Object.keys(item.dimensions).length || item.status !== 'enabled' || item.salePoints > 1_000_000) {
+    if (avatar) throw new Error('LikeAdmin 数字人只支持一个按驱动音频秒数计费的启用项')
     throw new Error('LikeAdmin 每种操作只支持一个启用的按次计费项')
   }
 }

@@ -158,7 +158,7 @@ export class PricingPlanRepository {
       if (!row) throw Object.assign(new Error('计费方案不存在'), { statusCode: 404 })
       if (status === 'enabled' && isLikeAdminModelId(row.provider_model_id)) {
         const [components] = await connection.query('SELECT * FROM ai_model_pricing_components WHERE plan_id=? ORDER BY sort_order,id', [id])
-        assertLikeAdminPlan(planRow(row, components.map(componentRow)))
+        assertLikeAdminPlan(planRow(row, components.map(componentRow)), { allowLegacyAvatar: true })
       }
       if (status === 'enabled' && row.task_type?.startsWith('image_')) {
         const [[capability]] = await connection.query('SELECT config_json FROM ai_model_task_capabilities WHERE id=? FOR UPDATE', [row.capability_id])

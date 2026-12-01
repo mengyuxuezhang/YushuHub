@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizePricingPlan } from './compound-pricing.mjs'
 import { applyManagedPricingDefaults, PricingPlanService, validatePricingForTask } from './pricing-plans.mjs'
+import { assertLikeAdminPlan } from './likeadmin-models.mjs'
 
 test('task pricing templates accept compound voice/video/vector meters', () => {
   for (const [taskType, meter] of [['speech_synthesis', 'resource_activation'], ['video_generation', 'video_seconds'], ['embedding', 'vector_inputs']]) {
@@ -24,6 +25,19 @@ test('management defaults keep unit sizes internal and all costs in CNY', () => 
   ]).map(item => [item.meter, item.unitSize, item.costCurrency]), [
     ['input_tokens', 1_000_000, 'CNY'], ['billable_characters', 1000, 'CNY'], ['image', 1, 'CNY'],
   ])
+})
+
+test('LikeAdmin avatar plans bill fractional input seconds and retain an explicit legacy path', () => {
+  const taskType = 'video_generation'
+  const perSecond = { meter: 'audio_seconds', phase: 'request', rounding: 'none', minimumUnits: 0, salePoints: 3 }
+  const plan = item => normalizePricingPlan({ taskType, components: applyManagedPricingDefaults([item], taskType) })
+  assert.equal(plan(perSecond).components[0].unitSize, 1)
+  assert.equal(applyManagedPricingDefaults([perSecond], 'speech_synthesis')[0].unitSize, 60)
+  assert.doesNotThrow(() => assertLikeAdminPlan(plan(perSecond)))
+  assert.throws(() => assertLikeAdminPlan(plan({ ...perSecond, rounding: 'ceil' })), /驱动音频秒数/)
+  const legacy = plan({ meter: 'request', phase: 'request' })
+  assert.throws(() => assertLikeAdminPlan(legacy), /驱动音频秒数/)
+  assert.doesNotThrow(() => assertLikeAdminPlan(legacy, { allowLegacyAvatar: true }))
 })
 
 function membershipCards() {

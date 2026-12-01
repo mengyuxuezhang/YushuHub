@@ -28,6 +28,7 @@ const loading = ref(false), saving = ref(false), error = ref(''), drawer = ref(f
 const form = reactive<{ sourcePlanId: string; capabilityId: string; status: 'draft' | 'enabled'; consumptionMultiplier: number; components: PricingComponent[] }>({ sourcePlanId: '', capabilityId: '', status: 'enabled', consumptionMultiplier: 1, components: [] })
 const meta = computed(() => labels[props.group])
 const isLikeAdmin = (item?: ModelCapability) => Boolean(item?.isSystem && item.protocolAdapter.startsWith('likeadmin.'))
+const isLikeAdminAvatar = (item?: ModelCapability) => isLikeAdmin(item) && item?.protocolAdapter === 'likeadmin.image_human'
 const availableCapabilities = computed(() => capabilities.value.filter(item => (props.group !== 'video' || isLikeAdmin(item)) && (props.group !== 'text' || provider.value === 'all' || item.providerId === provider.value) && !plans.value.some(plan => plan.capabilityId === item.id) && item.status === 'enabled' && (!meta.value.tasks.length || meta.value.tasks.includes(item.taskType))))
 const drawerCapabilities = computed(() => form.sourcePlanId ? capabilities.value : availableCapabilities.value)
 const selectedCapability = computed(() => capabilities.value.find(item => item.id === form.capabilityId))
@@ -39,6 +40,7 @@ function component(meter: PricingMeter, phase: PricingComponent['phase'] = 'usag
 }
 function defaults(capability?: ModelCapability): PricingComponent[] {
   const task = capability?.taskType || ''
+  if (isLikeAdminAvatar(capability)) return [{ ...component('audio_seconds', 'request'), costAmount: 0.020, salePriceCny: 0.024 }]
   if (isLikeAdmin(capability)) return [component('request', 'request')]
   if (['chat', 'web_search'].includes(task)) return [component('input_tokens', 'usage', 1_000_000), component('cached_tokens', 'usage', 1_000_000), component('output_tokens', 'usage', 1_000_000)]
   if (task === 'rerank') return [component('input_tokens', 'usage', 1_000_000)]
@@ -51,17 +53,30 @@ function defaults(capability?: ModelCapability): PricingComponent[] {
 }
 async function load() { if (isComingSoon.value) { plans.value = []; capabilities.value = []; return }; loading.value = true; error.value = ''; try { [plans.value, capabilities.value, providers.value, membershipOptions.value] = await Promise.all([api.listPricingPlans(props.group), api.listModelCapabilities(), props.group === 'text' ? listModelProviders() : Promise.resolve([]), api.listMembershipPricingOptions()]); if (provider.value !== 'all' && !providerNav.value.some(item => item.id === provider.value)) provider.value = 'all' } catch (e) { error.value = e instanceof Error ? e.message : String(e) } finally { loading.value = false } }
 function openCreate() { form.sourcePlanId = ''; form.capabilityId = availableCapabilities.value[0]?.id || ''; form.status = 'enabled'; form.consumptionMultiplier = 1; form.components = defaults(availableCapabilities.value[0]); drawer.value = true }
-function edit(plan: PricingPlan) { form.sourcePlanId = plan.id; form.capabilityId = plan.capabilityId; form.status = plan.status === 'draft' ? 'draft' : 'enabled'; form.consumptionMultiplier = plan.consumptionMultiplier ?? 1; form.components = plan.components.filter(item => !(plan.taskType.startsWith('image_') && item.meter === 'additional_input_images')).map(item => ({ ...item, dimensions: { ...item.dimensions } })); drawer.value = true }
+function edit(plan: PricingPlan) {
+  form.sourcePlanId = plan.id
+  form.capabilityId = plan.capabilityId
+  form.status = plan.status === 'draft' ? 'draft' : 'enabled'
+  form.consumptionMultiplier = plan.consumptionMultiplier ?? 1
+  const capability = selectedCapability.value
+  const [legacy] = plan.components
+  form.components = isLikeAdminAvatar(capability) && legacy?.meter === 'request'
+    ? defaults(capability).map(item => ({ ...item, pricingCardId: legacy.pricingCardId }))
+    : plan.components.filter(item => !(plan.taskType.startsWith('image_') && item.meter === 'additional_input_images'))
+      .map(item => ({ ...item, dimensions: { ...item.dimensions } }))
+  drawer.value = true
+}
 function addComponent() { form.components.push(component('request', 'request')) }
 function removeComponent(index: number) { form.components.splice(index, 1) }
 const meterOptions = computed(() => {
+  if (isLikeAdminAvatar(selectedCapability.value)) return ['audio_seconds'] as PricingMeter[]
   if (isLikeAdmin(selectedCapability.value)) return ['request'] as PricingMeter[]
   const task = selectedCapability.value?.taskType || ''
   const allowed: Record<string, PricingMeter[]> = { chat: ['request','input_tokens','cached_tokens','output_tokens'], web_search: ['request','input_tokens','cached_tokens','output_tokens'], rerank: ['request','input_tokens'], image_generation: ['request','image','input_tokens','output_tokens','cached_tokens'], image_edit: ['request','image','input_tokens','output_tokens','cached_tokens'], speech_synthesis: ['request','billable_characters','audio_seconds','resource_activation'], speech_recognition: ['request','audio_seconds'], video_generation: ['request','video_seconds'], embedding: ['request','input_tokens','vector_inputs'] }
   return allowed[task] || ['request']
 })
 function resetMeter(item: PricingComponent) { item.dimensions = item.meter === 'image' ? { resolution: '1K' } : item.meter === 'video_seconds' ? { resolution: '720p', quality: 'standard' } : {}; item.phase = item.meter === 'request' ? 'request' : item.meter === 'resource_activation' ? 'activation' : 'usage' }
-function unitLabel(item: PricingComponent) { if (['input_tokens','output_tokens','cached_tokens'].includes(item.meter)) return '每百万 Token'; if (item.meter === 'billable_characters') return '每千计费字符'; if (item.meter === 'audio_seconds') return '每分钟'; if (item.meter === 'image') return '每张'; if (item.meter === 'additional_input_images') return '每张额外参考图'; if (item.meter === 'resource_activation' || item.meter === 'request') return '每次'; return '每单位' }
+function unitLabel(item: PricingComponent) { if (['input_tokens','output_tokens','cached_tokens'].includes(item.meter)) return '每百万 Token'; if (item.meter === 'billable_characters') return '每千计费字符'; if (item.meter === 'audio_seconds') return item.unitSize === 1 ? '每秒' : '每分钟'; if (item.meter === 'image') return '每张'; if (item.meter === 'additional_input_images') return '每张额外参考图'; if (item.meter === 'resource_activation' || item.meter === 'request') return '每次'; return '每单位' }
 function formatConsumptionMultiplier(value: unknown) { const number = Number(value); return (Number.isFinite(number) && number >= 0 ? number : 1).toFixed(2) }
 function invalidComponent() {
   return form.components.find(item => {

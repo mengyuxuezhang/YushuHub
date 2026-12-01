@@ -11,7 +11,7 @@ const TASK_METERS = Object.freeze({
   chat: ['request', 'input_tokens', 'output_tokens', 'cached_tokens'], web_search: ['request', 'input_tokens', 'output_tokens', 'cached_tokens'],
   rerank: ['request', 'input_tokens'], image_generation: ['request', 'image', 'input_tokens', 'output_tokens', 'cached_tokens'], image_edit: ['request', 'image', 'input_tokens', 'output_tokens', 'cached_tokens'],
   speech_synthesis: ['request', 'billable_characters', 'audio_seconds', 'resource_activation'], speech_recognition: ['request', 'audio_seconds'],
-  video_generation: ['request', 'video_seconds'], embedding: ['request', 'input_tokens', 'vector_inputs'],
+  video_generation: ['request', 'audio_seconds', 'video_seconds'], embedding: ['request', 'input_tokens', 'vector_inputs'],
 })
 const DIMENSION_OPTIONS = Object.freeze({
   image: Object.freeze({ resolution: Object.freeze(['1K', '1.5K', '2K']) }),
@@ -23,8 +23,12 @@ const METER_UNIT_SIZES = Object.freeze({
   vector_inputs: 1, resource_activation: 1,
 })
 
-export function applyManagedPricingDefaults(components = []) {
-  return components.map(item => ({ ...item, unitSize: METER_UNIT_SIZES[item.meter] || 1, costCurrency: 'CNY' }))
+export function applyManagedPricingDefaults(components = [], taskType) {
+  return components.map(item => ({
+    ...item,
+    unitSize: taskType === 'video_generation' && item.meter === 'audio_seconds' ? 1 : METER_UNIT_SIZES[item.meter] || 1,
+    costCurrency: 'CNY',
+  }))
 }
 
 export function validatePricingForTask(plan) {
@@ -84,7 +88,7 @@ export class PricingPlanService {
     const components = await this.resolveMembershipPricing(Array.isArray(input.components) ? input.components : [], actorId)
     const enrichedInput = { ...input, components }
     const normalized = normalizePricingPlan({ taskType: input.taskType, version: 1, status: input.status,
-      consumptionMultiplier: input.consumptionMultiplier, components: applyManagedPricingDefaults(components) })
+      consumptionMultiplier: input.consumptionMultiplier, components: applyManagedPricingDefaults(components, input.taskType) })
     if (!normalized.components.length) throw new Error('请至少添加一个计费项')
     validatePricingForTask(normalized)
     return this.repository.save(enrichedInput, normalized, organizationId)

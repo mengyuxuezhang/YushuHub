@@ -65,7 +65,7 @@ export class LikeAdminMediaRepository {
     finally { db.release() }
   }
 
-  async configuration(organizationId, db = this.pool, kinds = LIKEADMIN_MODELS, lock = false) {
+  async configuration(organizationId, { db = this.pool, kinds = LIKEADMIN_MODELS, lock = false, avatarDurationSec = 1 } = {}) {
     if (!organizationId) return null
     const providerId = likeAdminProviderId(organizationId)
     const [[provider]] = await db.query(`SELECT base_url,timeout_ms FROM ai_model_providers
@@ -85,11 +85,13 @@ export class LikeAdminMediaRepository {
       if (!capability) return null
       const plan = await pricing.findActiveByCapability(capabilityId, organizationId)
       if (!plan) return null
-      const quote = quotePricing(plan, [usageEvent('request', 1, { phase: 'request' })])
+      const meter = model.kind === 'avatar' && plan.components[0]?.meter === 'audio_seconds' ? 'audio_seconds' : 'request'
+      const quote = quotePricing(plan, [usageEvent(meter, meter === 'audio_seconds' ? avatarDurationSec : 1, { phase: 'request' })])
       const points = quote.points
       if (!quote.lines.length || points > 1_000_000) return null
       const hasMembershipPrice = Boolean(plan.components[0].pricingCardId)
-      quotes[model.kind] = { planId: plan.id, planVersion: plan.version, points,
+      quotes[model.kind] = { planId: plan.id, planVersion: plan.version, points, meter,
+        ...(meter === 'audio_seconds' ? { durationSec: quote.lines[0].quantity } : {}),
         vendorCost: hasMembershipPrice ? settledCost(quote) : null,
         saleCny: hasMembershipPrice ? settledSale(quote) : null }
     }
@@ -119,7 +121,7 @@ export class LikeAdminMediaRepository {
     return rows
   }
 
-  async reserve(user, { id, kind, projectId = '', fingerprint, confirmedPoints, voiceName = '', voiceOrigin, audioAssetId = '' }) {
+  async reserve(user, { id, kind, projectId = '', fingerprint, confirmedPoints, voiceName = '', voiceOrigin, audioAssetId = '', avatarDurationSec, confirmedMeter }) {
     return this.transaction(async db => {
       const [[account]] = await db.query("SELECT credit_balance,cost_department_id FROM ai_end_users WHERE organization_id=? AND id=? AND status='enabled' FOR UPDATE", [user.organizationId,user.id])
       if (!account) throw mediaFailure('LIKEADMIN_FORBIDDEN', 403)
@@ -128,7 +130,9 @@ export class LikeAdminMediaRepository {
         if (previous.kind !== kind || previous.fingerprint !== fingerprint) throw mediaFailure('LIKEADMIN_IDEMPOTENCY_CONFLICT')
         return { task: previous, created: false }
       }
-      const configuration = await this.configuration(user.organizationId, db, LIKEADMIN_MODELS.filter(model => model.kind === kind), true)
+      const configuration = await this.configuration(user.organizationId, {
+        db, kinds: LIKEADMIN_MODELS.filter(model => model.kind === kind), lock: true, avatarDurationSec,
+      })
       if (!configuration) throw mediaFailure('LIKEADMIN_DISABLED')
       const { quotes, origin, timeoutMs } = configuration
       if (voiceOrigin && voiceOrigin !== origin) throw mediaFailure('LIKEADMIN_VOICE_NOT_FOUND',404)
@@ -136,6 +140,7 @@ export class LikeAdminMediaRepository {
       if (!key?.secret_ciphertext) throw mediaFailure('LIKEADMIN_DISABLED')
       const price = quotes[kind]
       const { points } = price
+      if (kind === 'avatar' && price.meter !== (confirmedMeter ?? 'request')) throw mediaFailure('LIKEADMIN_PRICE_CHANGED')
       if (confirmedPoints !== undefined && points !== confirmedPoints) throw mediaFailure('LIKEADMIN_PRICE_CHANGED')
       if (Number(account.credit_balance) < points) throw mediaFailure('ADMIN_CREDITS_EXHAUSTED',402)
       await db.query('UPDATE ai_end_users SET credit_balance=credit_balance-? WHERE organization_id=? AND id=?', [points,user.organizationId,user.id])

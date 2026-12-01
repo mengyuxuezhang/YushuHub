@@ -28,13 +28,20 @@ export function registerDigitalHumanMediaRoutes(app, { mockDirectory, live, auth
   const value = (res, data) => res.json({ success:true, data })
   if (live) {
     const media = multer({storage:multer.memoryStorage(),limits:{fileSize:10*1024*1024,files:2,fields:5,fieldSize:400}})
-    const avatarUpload = media.fields([{name:'image',maxCount:1},{name:'audio',maxCount:1}])
-    app.post(`${route}/avatar`,authenticate,(_req,res,next) => mockEnabled ? unavailable(res) : next(),(req,res,next) => avatarUpload(req,res,error => {
+    const liveOnly = (_req,res,next) => mockEnabled ? unavailable(res) : next()
+    const parseMedia = parse => (req,res,next) => parse(req,res,error => {
       if (error) return res.status(400).json({success:false,code:'LIKEADMIN_INPUT_INVALID',error:'上传的照片或音频超出限制'})
       next()
-    }),guarded(async (req,res) => {
+    })
+    const quoteMedia = multer({storage:multer.memoryStorage(),limits:{fileSize:10*1024*1024,files:1,fields:0}})
+    app.post(`${route}/avatar/quote`,authenticate,liveOnly,parseMedia(quoteMedia.single('audio')),guarded(async (req,res) => {
+      value(res,await live.avatarQuote(clientUser(req),req.file?.buffer))
+    }))
+    const avatarUpload = media.fields([{name:'image',maxCount:1},{name:'audio',maxCount:1}])
+    app.post(`${route}/avatar`,authenticate,liveOnly,parseMedia(avatarUpload),guarded(async (req,res) => {
       if (req.body?.consent !== 'true' || !req.body?.confirmedPoints) throw Object.assign(new Error('LIKEADMIN_INPUT_INVALID'),{code:'LIKEADMIN_INPUT_INVALID',statusCode:400})
-      value(res,await live.avatar(clientUser(req),{id:req.body.id,projectId:req.body.projectId,confirmedPoints:Number(req.body.confirmedPoints),image:req.files?.image?.[0]?.buffer,audio:req.files?.audio?.[0]?.buffer}))
+      value(res,await live.avatar(clientUser(req),{id:req.body.id,projectId:req.body.projectId,
+        confirmedPoints:Number(req.body.confirmedPoints),confirmedMeter:req.body.confirmedMeter,image:req.files?.image?.[0]?.buffer,audio:req.files?.audio?.[0]?.buffer}))
     }))
     app.get(`${route}/projects/:projectId`,authenticate,guarded(async (req,res) => value(res,await live.history(clientUser(req),req.params.projectId))))
     app.get(`${route}/avatar/:id`,authenticate,guarded(async (req,res) => res.type('video/mp4').send(await live.avatarFile(clientUser(req),req.params.id))))
@@ -43,7 +50,7 @@ export function registerDigitalHumanMediaRoutes(app, { mockDirectory, live, auth
   const ready = (req, res, next) => (mockEnabled || live) && scopeOf(req) ? next() : unavailable(res)
   app.get(route, authenticate, guarded(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store')
-    value(res,useLive() ? await live.clientStatus(clientUser(req)) : { mode:mockEnabled ? 'mock' : 'disabled',voices:list(req) })
+    value(res,useLive() ? await live.clientStatus(clientUser(req),req.query.avatarPricing === 'duration') : { mode:mockEnabled ? 'mock' : 'disabled',voices:list(req) })
   }))
   app.post(`${route}/clone`, authenticate, ready, (req, res, next) => {
     upload.single('audio')(req, res, error => {

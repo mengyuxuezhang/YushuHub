@@ -57,7 +57,9 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.equal(new Set(capabilities.map(item => item.upstreamAccountId)).size, 1)
     const pricingRepository = new PricingPlanRepository(pool)
     const pricing = new PricingPlanService(pricingRepository, { membershipCards: {
-      findPackage:async () => ({ id:'qa-card', name:'Fixture', status:'enabled', unitPriceCny:1, package:{ name:'Fixture',price:100,bonusPoints:100 } }),
+      findPackage:async id => id === 'qa-avatar-card'
+        ? { id, name:'Avatar fixture', status:'enabled', unitPriceCny:0.008, package:{ name:'Avatar fixture',price:60,bonusPoints:7500 } }
+        : { id, name:'Fixture', status:'enabled', unitPriceCny:1, package:{ name:'Fixture',price:100,bonusPoints:100 } },
     } })
     const alice = {id:'alice',organizationId:org.id,status:'enabled'}
     const second = {id:'bob',organizationId:org.id,status:'enabled'}
@@ -70,13 +72,17 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     })
     const sampleImage = Buffer.from('89504e470d0a1a0a000000','hex')
     const sampleAudio = Buffer.from('ID3mock-audio')
-    const drivingAudio = Buffer.alloc(44 + 16_000)
-    drivingAudio.write('RIFF',0); drivingAudio.writeUInt32LE(drivingAudio.length-8,4)
-    drivingAudio.write('WAVEfmt ',8); drivingAudio.writeUInt32LE(16,16)
-    drivingAudio.writeUInt16LE(1,20); drivingAudio.writeUInt16LE(1,22)
-    drivingAudio.writeUInt32LE(8_000,24); drivingAudio.writeUInt32LE(16_000,28)
-    drivingAudio.writeUInt16LE(2,32); drivingAudio.writeUInt16LE(16,34)
-    drivingAudio.write('data',36); drivingAudio.writeUInt32LE(16_000,40)
+    const drivingAudio = seconds => {
+      const length = 16_000 * seconds
+      const audio = Buffer.alloc(44 + length)
+      audio.write('RIFF',0); audio.writeUInt32LE(audio.length-8,4)
+      audio.write('WAVEfmt ',8); audio.writeUInt32LE(16,16)
+      audio.writeUInt16LE(1,20); audio.writeUInt16LE(1,22)
+      audio.writeUInt32LE(8_000,24); audio.writeUInt32LE(16_000,28)
+      audio.writeUInt16LE(2,32); audio.writeUInt16LE(16,34)
+      audio.write('data',36); audio.writeUInt32LE(length,40)
+      return audio
+    }
     const sampleVideo = Buffer.from('0000001866747970','hex')
     const official = 'https://api.likeadmin.cn'
     const reseller = 'https://reseller.example.net'
@@ -154,15 +160,25 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     await saveKey({id:migrated.id,status:'disabled'})
     assert.equal((await data(await client(''))).mode,'disabled')
     await saveKey({id:migrated.id,key:syntheticKey,confirmKeyReplacement:true})
-    const plans = new Map()
+    const saveAvatarPlan = (capability, salePriceCny) => pricing.save({
+      capabilityId:capability.id, taskType:capability.taskType, status:'enabled',
+      components:[{meter:'audio_seconds',phase:'request',pricingCardId:'qa-avatar-card',costAmount:0.020,salePriceCny}],
+    }, org.id, 'op')
+    const avatarCapability = capabilities.find(item => item.protocolAdapter === 'likeadmin.image_human')
     for (const capability of capabilities) {
-      const salePriceCny = { 'likeadmin.clone_voice':11, 'likeadmin.tts':2, 'likeadmin.image_human':5 }[capability.protocolAdapter]
+      if (capability === avatarCapability) continue
+      const salePriceCny = { 'likeadmin.clone_voice':11, 'likeadmin.tts':2 }[capability.protocolAdapter]
       const plan = await pricing.save({ capabilityId:capability.id, taskType:capability.taskType, status:'enabled',
         components:[{meter:'request',phase:'request',pricingCardId:'qa-card',salePriceCny}] }, org.id, 'op')
       assert.equal(plan.components[0].salePoints, salePriceCny)
-      plans.set(capability.protocolAdapter, plan)
     }
-    assert.deepEqual((await data(await client(''))).prices, {clone:11,speech:2,avatar:5})
+    const avatarPlan = await saveAvatarPlan(avatarCapability, 0.024)
+    assert.equal(avatarPlan.components[0].unitSize, 1)
+    assert.equal(avatarPlan.components[0].salePoints, 3)
+    assert.equal((await data(await client(''))).prices, undefined)
+    const durationStatus = await data(await client('?avatarPricing=duration'))
+    assert.deepEqual(durationStatus.prices, {clone:11,speech:2})
+    assert.deepEqual(durationStatus.avatarPricing, {pointsPerSecond:3,minSeconds:0.5,maxSeconds:30})
 
     const cloneId=randomUUID()
     const cloneForm = (id, name) => {
@@ -199,19 +215,36 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.equal(await balance(),87)
 
     const projectId=randomUUID()
-    const avatar=async (id,points='5')=>{
+    const avatar=async (id,points='4.5',seconds=1.5, durationPricing=true)=>{
       const form=new FormData()
       for(const [key,value] of Object.entries({id,projectId,consent:'true',confirmedPoints:points})) form.set(key,value)
+      if (durationPricing) form.set('confirmedMeter','audio_seconds')
       form.set('image',new Blob([sampleImage]),'portrait.png')
-      form.set('audio',new Blob([drivingAudio]),'speech.wav')
+      form.set('audio',new Blob([drivingAudio(seconds)]),'speech.wav')
       return client('/avatar',{method:'POST',body:form})
     }
+    const quoteAvatar=(seconds,token='alice')=>{
+      const form=new FormData()
+      form.set('audio',new Blob([drivingAudio(seconds)]),'speech.wav')
+      return client('/avatar/quote',{method:'POST',body:form},token)
+    }
+    assert.equal((await quoteAvatar(1.5,'unauthenticated')).status,401)
+    assert.equal((await quoteAvatar(0.25)).status,400)
+    assert.deepEqual(await data(await quoteAvatar(1.5)), {points:4.5,durationSec:1.5})
+    assert.deepEqual(await data(await quoteAvatar(2.5)), {points:7.5,durationSec:2.5})
+    assert.equal(await balance(),87)
+    assert.equal(submits,0)
     const avatarId=randomUUID()
     assert.equal((await avatar(randomUUID(),'1')).status,409)
+    assert.equal((await avatar(randomUUID(),'4.5',2.5)).status,409)
+    assert.equal((await avatar(randomUUID(),'4.5',1.5,false)).status,409)
+    await saveAvatarPlan(avatarCapability, 0.032)
+    assert.equal((await avatar(avatarId)).status,409)
+    await saveAvatarPlan(avatarCapability, 0.024)
     const duplicates=await Promise.all([avatar(avatarId),avatar(avatarId)])
     for(const response of duplicates) assert(['submitting','running'].includes((await data(response)).state))
     assert.equal(submits,1)
-    assert.equal(await balance(),82)
+    assert.equal(await balance(),82.5)
     assert.equal((await client('/avatar/'+avatarId,{},'bob')).status,404)
     assert.deepEqual(await data(await client('/projects/'+projectId,{},'bob')),[])
     assert.deepEqual(submitOrigins,[{origin:official,timeoutMs:45_000}])
@@ -223,7 +256,7 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     const oldVoiceResponse = await client('/speech',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({id:randomUUID(),voiceId:voice.id,text:'欢迎',speed:1})})
     assert.equal(oldVoiceResponse.status,404)
-    assert.equal(await balance(),82)
+    assert.equal(await balance(),82.5)
     const restarted=newService()
     await restarted.poll()
     outcome='completed'
@@ -234,28 +267,32 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     assert.deepEqual(pollOrigins,[{origin:official,timeoutMs:45_000},{origin:official,timeoutMs:45_000}])
     assert.match(success.audioAssetId,/^[a-f0-9]{64}$/)
     assert.deepEqual(Buffer.from(await (await client('/avatar/'+avatarId)).arrayBuffer()),sampleVideo)
-    assert.equal(await balance(),82)
+    assert.equal(await balance(),82.5)
 
     outcome='failed'
     const failedId=randomUUID()
-    await data(await avatar(failedId))
-    assert.equal(await balance(),77)
+    await data(await avatar(failedId,'7.5',2.5))
+    assert.equal(await balance(),75)
     await restarted.poll()
     assert.deepEqual(submitOrigins.at(-1),{origin:reseller,timeoutMs:22_000})
     assert.deepEqual(pollOrigins.at(-1),{origin:reseller,timeoutMs:22_000})
     assert.equal((await restarted.repository.task(alice,failedId)).state,'failed')
-    assert.equal(await balance(),82)
+    assert.equal(await balance(),82.5)
     submitUnknown=true
     const unknownId=randomUUID()
     assert.equal((await data(await avatar(unknownId))).state,'outcome_unknown')
     const calls=submits
     assert.equal((await data(await avatar(unknownId))).state,'outcome_unknown')
     assert.equal(submits,calls)
-    assert.equal(await balance(),77)
-    const [ledger]=await pool.query("SELECT request_id,points_delta,provider_key_id,pricing_rule_id FROM ai_credit_ledger WHERE billing_type='likeadmin_media'")
-    assert.deepEqual(new Map(ledger.map(row=>[row.request_id,Number(row.points_delta)])),new Map([[cloneId,-11],[speechId,-2],[avatarId,-5],[bobCloneId,-11],[bobSpeechId,-2]]))
+    assert.equal(await balance(),78)
+    const [ledger]=await pool.query("SELECT request_id,points_delta,provider_key_id,pricing_rule_id,vendor_cost,sale_cny FROM ai_credit_ledger WHERE billing_type='likeadmin_media'")
+    assert.deepEqual(new Map(ledger.map(row=>[row.request_id,Number(row.points_delta)])),new Map([[cloneId,-11],[speechId,-2],[avatarId,-4.5],[bobCloneId,-11],[bobSpeechId,-2]]))
     assert(ledger.every(row => row.provider_key_id === migrated.id))
-    assert.equal(ledger.find(row => row.request_id === avatarId).pricing_rule_id, plans.get('likeadmin.image_human').id)
+    const avatarLedger = ledger.find(row => row.request_id === avatarId)
+    assert.equal(avatarLedger.pricing_rule_id, avatarPlan.id)
+    assert.equal(Number(avatarLedger.sale_cny),0.036)
+    assert.equal(avatarLedger.vendor_cost.cny,0.030)
+    assert.equal(avatarLedger.vendor_cost.lines[0].quantity,1.5)
     const [[keyUsage]] = await pool.query('SELECT success_count,failure_count FROM ai_model_provider_keys WHERE id=?',[migrated.id])
     assert.deepEqual([Number(keyUsage.success_count),Number(keyUsage.failure_count)],[5,1])
     await updateProvider(official,45_000)
