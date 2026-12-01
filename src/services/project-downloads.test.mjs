@@ -1,8 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
 import { createProjectDownloadService, normalizeLatestDownloadFileName, projectDownloadInfo, releasedInstallerUrl } from './project-downloads.mjs'
+import { readDesktopUpdateManifest } from './desktop-update-manifest.mjs'
 
 const released = (file = 'brand-desktop-3.0.83-x64.exe') => ({ status: 'succeeded', releaseStatus: '', releasedAt: '2026-01-01', releaseUrl: 'https://cdn.example.test/releases/brand/', files: ['latest.yml', 'latest.json', file, `${file}.blockmap`] })
+
+test('desktop metadata preserves the published document and rejects nonpublic, redirected and oversized sources', async () => {
+  const url = new URL('https://test-bucket.r2.dev/ai/demo/latest.json')
+  const manifest = { version: '3.0.116', releaseNotes: '新版说明', history: [{ version: '3.0.115', releaseNotes: '上一版' }], sha256: 'a'.repeat(64) }
+  const respond = (status, headers, body) => async () => Object.assign(Readable.from([Buffer.from(body)]), { statusCode: status, headers })
+  assert.deepEqual(await readDesktopUpdateManifest(url, respond(200, {}, JSON.stringify(manifest))), manifest)
+  await assert.rejects(readDesktopUpdateManifest(url, respond(302, { location: 'https://cdn.example.test/latest.json' }, '')), /Invalid update manifest response/)
+  await assert.rejects(readDesktopUpdateManifest(url, respond(200, {}, 'x'.repeat(512 * 1024 + 1))), /size limit/)
+  await assert.rejects(readDesktopUpdateManifest(url, respond(200, {}, '{"history":[]}')), /Invalid update manifest version/)
+  for (const host of ['127.0.0.1', '169.254.169.254', '[::1]', '[::ffff:127.0.0.1]']) {
+    await assert.rejects(readDesktopUpdateManifest(new URL(`http://${host}/latest.json`), async () => {
+      assert.fail('Manifest must be rejected before making a connection')
+    }), /Invalid update manifest URL/)
+  }
+  await assert.rejects(readDesktopUpdateManifest(new URL('http://localhost/latest.json')), /no public address/)
+})
 
 test('config accepts a reserved configurable alias and clearing; rejects paths, versions and malformed values', () => {
   assert.equal(normalizeLatestDownloadFileName(' brand-desktop-latest-x64.exe '), 'brand-desktop-latest-x64.exe')

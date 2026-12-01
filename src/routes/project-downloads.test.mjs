@@ -91,11 +91,19 @@ test('public GET/HEAD alias redirects to the current formal release without auth
 test('desktop and Android update URLs survive local, R2 and OSS releases and preserve versioned downloads', async t => {
   let desktop
   let android
+  let failManifest = false
+  let manifestVersion
+  const metadataReads = []
   const releases = new Map()
   const app = express()
   const paths = desktopUpdatePaths('/old/downloads/')
   registerProjectDownloadRoutes(app, {
     desktopPaths: paths,
+    loadDesktopManifest: async url => {
+      metadataReads.push(url.href)
+      if (failManifest) throw new Error('unavailable')
+      return { version: manifestVersion, releaseNotes: '新版说明', history: [{ version: '3.0.100', releaseNotes: '上一版' }] }
+    },
     downloads: createProjectDownloadService({
       findProject: async id => id === 'brand' ? { status: 'enabled' } : null,
       findLatestRelease: async () => desktop,
@@ -103,6 +111,9 @@ test('desktop and Android update URLs survive local, R2 and OSS releases and pre
       findLatestAndroidRelease: async () => android,
     }),
   })
+  app.get(paths.map(prefix => prefix + '/brand/latest.json'), (_req, res) => res.json({
+    version: manifestVersion, releaseNotes: '新版说明', history: [{ version: '3.0.100', releaseNotes: '上一版' }],
+  }))
   app.get('/updates/ai/brand/:fileName', (req, res) => res.send('local ' + req.params.fileName))
   const server = app.listen(0, '127.0.0.1')
   await new Promise(resolve => server.once('listening', resolve))
@@ -118,12 +129,27 @@ test('desktop and Android update URLs survive local, R2 and OSS releases and pre
     [103, 'https://test.oss.example.com/ai/brand/', 'https://test.oss.example.com/ai/android/brand/build-103/'],
     [104, fixed, 'https://admin.example.com/updates/ai/android/brand/build-104/'],
   ]) {
+    manifestVersion = `3.0.${index}`
     const exe = `brand-desktop-3.0.${index}-x64.exe`
     const packageFiles = [exe, exe + '.blockmap']
     desktop = { status: 'succeeded', releasedAt: 'date', releaseUrl: desktopLocation, files: ['latest.yml', 'latest.json', ...packageFiles] }
     for (const file of packageFiles) releases.set(file, desktop)
     android = { status: 'published', version: `0.1.${index}`, versionCode: index, url: androidLocation, size: 50, sha256: 'a'.repeat(64) }
     for (const file of desktop.files) {
+      if (file === 'latest.json') {
+        for (const prefix of paths) {
+          const url = base + prefix + '/brand/latest.json'
+          const response = await fetch(url, { redirect: 'error' })
+          assert.equal(response.status, 200)
+          assert.equal(response.headers.get('location'), null)
+          assert.match(response.headers.get('cache-control'), /no-store/)
+          assert.match(response.headers.get('content-type'), /application\/json/)
+          assert.deepEqual(await response.json(), {
+            version: manifestVersion, releaseNotes: '新版说明', history: [{ version: '3.0.100', releaseNotes: '上一版' }],
+          })
+        }
+        continue
+      }
       const canonical = await request(fixed + file, file.endsWith('.blockmap') ? 'HEAD' : 'GET')
       assert.match(canonical.headers.get('cache-control'), /no-store/)
       if (desktopLocation === fixed) {
@@ -149,4 +175,16 @@ test('desktop and Android update URLs survive local, R2 and OSS releases and pre
 
   const inProgress = await request(fixed + 'brand-desktop-3.0.102-x64.exe.blockmap')
   assert.equal(inProgress.headers.get('location'), 'https://test-bucket.r2.dev/ai/brand/brand-desktop-3.0.102-x64.exe.blockmap')
+  assert.deepEqual(metadataReads, [
+    ...Array(paths.length).fill('https://test-bucket.r2.dev/ai/brand/latest.json'),
+    ...Array(paths.length).fill('https://test.oss.example.com/ai/brand/latest.json'),
+  ])
+  desktop.releaseUrl = 'https://test-bucket.r2.dev/ai/brand/'
+  const head = await request(fixed + 'latest.json', 'HEAD')
+  assert.equal(head.status, 200)
+  assert.equal(await head.text(), '')
+  failManifest = true
+  const unavailable = await request(fixed + 'latest.json')
+  assert.equal(unavailable.status, 502)
+  assert.equal(unavailable.headers.get('location'), null)
 })

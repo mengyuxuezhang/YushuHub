@@ -224,6 +224,7 @@ app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', immutable: true 
 const desktopPaths = desktopUpdatePaths(publicPathFromBaseUrl(PUBLIC_UPDATE_BASE_URL))
 registerProjectDownloadRoutes(app, {
   desktopPaths,
+  adminBaseUrl: PUBLIC_ADMIN_BASE_URL,
   downloads: createProjectDownloadService({
     findProject: findProjectById,
     findLatestRelease: findLatestProjectRelease,

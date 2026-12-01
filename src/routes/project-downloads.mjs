@@ -1,5 +1,6 @@
 import { setNoStoreHeaders } from '../middleware/cache-control.mjs'
 import { DESKTOP_UPDATE_PATH, isDesktopUpdateFileName, isLatestDownloadFileName } from '../services/project-downloads.mjs'
+import { readDesktopUpdateManifest } from '../services/desktop-update-manifest.mjs'
 
 export function desktopUpdatePaths(legacyPath) {
   const paths = [DESKTOP_UPDATE_PATH, '/agent/ai']
@@ -24,7 +25,10 @@ function androidSourcePage(source) {
     <p>将品牌包解压后，按构建说明使用其中的配置、图标和版本号构建此版本。</p></main></html>`
 }
 
-export function registerProjectDownloadRoutes(app, { downloads, desktopPaths = desktopUpdatePaths() }) {
+export function registerProjectDownloadRoutes(app, {
+  downloads, desktopPaths = desktopUpdatePaths(), adminBaseUrl, loadDesktopManifest = readDesktopUpdateManifest,
+}) {
+  const adminHost = adminBaseUrl ? new URL(adminBaseUrl).host : ''
   app.get('/api/client/android-download/:projectId', async (req, res, next) => {
     setNoStoreHeaders(res)
     try {
@@ -78,8 +82,18 @@ export function registerProjectDownloadRoutes(app, { downloads, desktopPaths = d
         : await downloads.resolveDesktopUpdate(projectId, fileName)
       if (!target) return alias ? res.status(404).type('text/plain').send('暂无可下载的正式版本') : next()
       const url = new URL(target)
+      const requestHost = req.get('host')?.toLowerCase()
+      if (fileName === 'latest.json') {
+        const localPath = desktopPaths.some(prefix => decodeURIComponent(url.pathname) === `${prefix}/${projectId}/latest.json`)
+        if (localPath && (url.host === requestHost || url.host === adminHost)) return next()
+        try {
+          return res.json(await loadDesktopManifest(url))
+        } catch {
+          return res.status(502).json({ error: '暂时无法读取桌面更新说明' })
+        }
+      }
       // Local releases can already be served by the static route below.
-      if (url.host === req.get('host')?.toLowerCase() && decodeURIComponent(url.pathname) === decodeURIComponent(req.path)) {
+      if (url.host === requestHost && decodeURIComponent(url.pathname) === decodeURIComponent(req.path)) {
         return next()
       }
       return res.redirect(302, target)
