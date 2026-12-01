@@ -132,7 +132,7 @@ export const navigationSections: NavigationSection[] = [
       { path: "/billing/text", title: "文本与搜索", subtitle: "Token 与按次计费", icon: CodeXml, permissions: ["pricing_rules.manage"], phase: "P4" },
       { path: "/billing/image", title: "图片", subtitle: "张数、分辨率与质量", icon: Paintbrush, permissions: ["pricing_rules.manage"], phase: "P4" },
       { path: "/billing/audio", title: "语音与音频", subtitle: "字符、时长与首次启用", icon: ContactRound, permissions: ["pricing_rules.manage"], phase: "P4" },
-      { path: "/billing/video", title: "视频", subtitle: "功能开发中", icon: PanelsTopLeft, permissions: ["pricing_rules.manage"], phase: "P4" },
+      { path: "/billing/video", title: "视频", subtitle: "数字人生成按次计费", icon: PanelsTopLeft, permissions: ["pricing_rules.manage"], phase: "P4" },
       { path: "/billing/vector", title: "向量与重排", subtitle: "功能开发中", icon: Database, permissions: ["pricing_rules.manage"], phase: "P4" },
     ],
   },

@@ -1,6 +1,8 @@
 // 图片生成基座服务：归一化桌面端请求、构造上游载荷、分辨率分档计费与受管记录守护。
 // 供应商差异收敛在此层，路由与组装层只做转发。
 
+import { isLikeAdminModelId, isLikeAdminProviderId } from './likeadmin-models.mjs'
+
 export const IMAGE_RESOLUTION_TIERS = Object.freeze(['1K', '1.5K', '2K'])
 
 // Historical record IDs remain stable for existing configurations; they no longer
@@ -28,11 +30,12 @@ export const IMAGE_BILLING_TYPE = 'per_image_resolution'
 
 export function isSystemImageRecordId(id) {
   const value = String(id || '').trim()
-  return [SYSTEM_AUDIO_PROVIDER_ID, SYSTEM_AUDIO_MODEL_ID, SYSTEM_AUDIO_ACCOUNT_ID, SYSTEM_AUDIO_PRICING_ID].includes(value)
+  return isLikeAdminProviderId(value) || isLikeAdminModelId(value) ||
+    [SYSTEM_AUDIO_PROVIDER_ID, SYSTEM_AUDIO_MODEL_ID, SYSTEM_AUDIO_ACCOUNT_ID, SYSTEM_AUDIO_PRICING_ID].includes(value)
 }
 
 export function assertNotSystemImageRecord(id, label = '该记录') {
-  if (isSystemImageRecordId(id)) throw new Error(`${label}为系统内置音频配置，不允许删除，只能编辑`)
+  if (isSystemImageRecordId(id)) throw new Error(`${label}为系统内置配置，不允许删除`)
 }
 
 // ---------- 请求归一化 ----------

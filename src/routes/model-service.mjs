@@ -1,5 +1,6 @@
 import { assertProviderWrite, assertTextModelWrite, OKPA_TEXT_PROVIDER_ID, isFixedText } from '../services/authorization/fixed-provider.mjs'
 import { deleteProviderModel } from '../services/provider-model-deletion.mjs'
+import { isLikeAdminProviderId } from '../services/likeadmin-models.mjs'
 import {
   requireAuth,
   requireAdmin,
@@ -70,7 +71,7 @@ export function registerModelServiceRoutes(app, deps) {
       await assertProviderWrite(db(), license, { id: req.params.id }, scopeOf(req).organizationId)
       const provider = await findModelProviderById(req.params.id)
       if (!provider) throw new Error('服务商不存在')
-      assertNotSystemImageRecord(provider.id, '该服务商')
+      if (!isLikeAdminProviderId(provider.id)) assertNotSystemImageRecord(provider.id, '该服务商')
       assertModelServiceRecordInScope(provider, scopeOf(req), '服务商')
       await db().query('UPDATE ai_model_providers SET status = "disabled", is_default = 0 WHERE id = ?', [provider.id])
       res.json({ success: true, data: await findModelProviderById(provider.id) })
@@ -140,7 +141,7 @@ export function registerModelServiceRoutes(app, deps) {
 
   app.get('/api/model-provider-keys', requireAuth, requireModelServiceManager, requirePermission('model_keys.manage', 'Key 池管理'), async (req, res) => {
     try {
-      res.json({ success: true, data: await listModelProviderKeys(req.query.providerId || '', req.dataActor) })
+      res.json({ success: true, data: await listModelProviderKeys(req.query.providerId || '', req.dataActor, scopeOf(req).organizationId) })
     } catch (err) {
       res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
     }
@@ -158,7 +159,7 @@ export function registerModelServiceRoutes(app, deps) {
     try {
       const page = Math.max(1, Number(req.query.page || 1))
       const pageSize = Math.max(1, Math.min(100, Number(req.query.pageSize || 20)))
-      res.json({ success: true, data: await listModelProviderKeyUsage(req.params.id, req.dataActor.id, page, pageSize) })
+      res.json({ success: true, data: await listModelProviderKeyUsage(req.params.id, req.dataActor.id, page, pageSize, scopeOf(req).organizationId) })
     } catch (err) {
       res.status(err?.statusCode || 400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
     }
@@ -166,8 +167,10 @@ export function registerModelServiceRoutes(app, deps) {
 
   app.delete('/api/model-provider-keys/:id', requireAuth, requireModelServiceManager, requirePermission('model_keys.manage', 'Key 池管理'), async (req, res) => {
     try {
-      await db().query('UPDATE ai_model_provider_keys SET status = "disabled" WHERE id = ? AND owner_user_id = ?', [String(req.params.id || '').trim(), req.ownerUserId])
-      const [rows] = await db().query('SELECT * FROM ai_model_provider_keys WHERE id = ? AND owner_user_id = ? LIMIT 1', [String(req.params.id || '').trim(), req.ownerUserId])
+      const keyScope = "id=? AND owner_user_id=? AND (provider_id NOT LIKE 'system-likeadmin-%' OR organization_id=?)"
+      const params = [String(req.params.id || '').trim(), req.ownerUserId, scopeOf(req).organizationId]
+      await db().query(`UPDATE ai_model_provider_keys SET status='disabled' WHERE ${keyScope}`, params)
+      const [rows] = await db().query(`SELECT * FROM ai_model_provider_keys WHERE ${keyScope} LIMIT 1`, params)
       res.json({ success: true, data: normalizeModelProviderKey(rows[0]) })
     } catch (err) {
       res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
@@ -181,6 +184,11 @@ export function registerModelServiceRoutes(app, deps) {
       await connection.beginTransaction()
       const [[key]] = await connection.query('SELECT * FROM ai_model_provider_keys WHERE id=? AND owner_user_id=? AND organization_id=? FOR UPDATE', [id, req.ownerUserId, req.organizationContext?.organizationId || ''])
       if (!key) throw Object.assign(new Error('Key 不存在或无权访问'), { statusCode: 404 })
+      if (isLikeAdminProviderId(key.provider_id)) {
+        const [[voice]] = await connection.query('SELECT id FROM ai_likeadmin_voices WHERE organization_id=? LIMIT 1', [key.organization_id])
+        const [[task]] = await connection.query("SELECT id FROM ai_likeadmin_tasks WHERE organization_id=? AND state IN ('submitting','running','outcome_unknown') LIMIT 1", [key.organization_id])
+        if (voice || task) throw Object.assign(new Error('该 Key 仍关联 LikeAdmin 音色或任务，可停用或使用同账户的 Key 轮换'), { statusCode: 409 })
+      }
       await assertManagedVoiceKeyDeletionAllowed(connection, id, req.ownerUserId)
       await connection.query('DELETE FROM ai_model_provider_keys WHERE id = ? AND owner_user_id = ?', [id, req.ownerUserId])
       await connection.commit()

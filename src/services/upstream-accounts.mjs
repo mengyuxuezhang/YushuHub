@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isLikeAdminProviderId } from './likeadmin-models.mjs'
 
 const clean = (value, max = 255) => String(value || '').trim().slice(0, max)
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode })
@@ -42,6 +43,7 @@ export class UpstreamAccountService {
   async save(actor, organizationId, input = {}) {
     const id = clean(input.id, 64) || randomUUID()
     const providerId = clean(input.providerId, 64)
+    if (isLikeAdminProviderId(providerId)) throw fail('LikeAdmin 固定账号由系统维护，请在 Key 池管理凭据')
     const name = clean(input.name, 120)
     if (!providerId || !name) throw fail('请选择服务商并填写上游账号名称')
     const status = input.status === 'disabled' ? 'disabled' : 'enabled'

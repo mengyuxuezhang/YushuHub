@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { MiniMaxAdapter } from './minimax-adapter.mjs'
+import { isLikeAdminProviderId } from './likeadmin-models.mjs'
 
 const fail = message => Object.assign(new Error(message), { statusCode: 400 })
 const organization = actor => {
@@ -49,6 +50,7 @@ export class VoiceConfigurationService {
     const [[account]] = await this.pool.query(`SELECT a.*,p.base_url,p.timeout_ms FROM ai_model_upstream_accounts a
       JOIN ai_model_providers p ON p.id=a.provider_id WHERE a.id=? AND a.organization_id=? AND p.organization_id=?`, [accountId, org, org])
     if (!account) throw fail('上游账号不存在')
+    if (isLikeAdminProviderId(account.provider_id)) throw fail('请在通用 Key 池管理 LikeAdmin 凭据')
     const [voices] = await this.pool.query("SELECT provider_voice_id,status FROM ai_private_voices WHERE upstream_account_id=? AND status NOT IN ('deleted','failed')", [accountId])
     if (voices.length) throw fail('该账号已有私有音色，不能添加或覆盖 Key。请勿更换 MiniMax 账号，以免音色不可用')
     const connection = { baseUrl: account.base_url, timeoutMs: account.timeout_ms, apiKey: input.key.trim() }

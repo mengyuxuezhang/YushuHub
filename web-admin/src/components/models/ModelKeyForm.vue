@@ -8,15 +8,18 @@ const missingModel = computed(() => Boolean(props.form.providerModelId && !provi
 watch(() => props.form.providerId, (value, previous) => { if (previous && value !== previous && !props.form.id) props.form.providerModelId = '' })
 const selectedProvider = computed(() => props.providers.find((item) => item.id === props.form.providerId))
 const singleVoiceKey = computed(() => selectedProvider.value?.keyMode === 'single_voice')
+const likeAdminKey = computed(() => selectedProvider.value?.keyMode === 'single_media')
+const singleKey = computed(() => singleVoiceKey.value || likeAdminKey.value)
 </script>
 
 <template>
   <label><span>所属服务商</span><select v-model="form.providerId" :disabled="Boolean(form.id)"><option v-for="item in providers" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
   <div v-if="singleVoiceKey" class="managed-key-notice"><strong>MiniMax 语音固定使用一个 Key</strong><span>系统会自动绑定音色资源账号。请勿随意更换 Key，否则上游已训练音色可能无法继续使用。</span></div>
-  <label><span>适用模型</span><select v-model="form.providerModelId" aria-label="适用模型"><option value="">所有模型通用</option><option v-for="item in providerModels" :key="item.id" :value="item.id">{{ item.displayName }} · {{ item.modelId }}</option><option v-if="missingModel" :value="form.providerModelId">{{ form.modelName || form.modelId || '原绑定模型' }}（已删除或当前不可见）</option></select><small>默认适用于当前服务商下所有模型；指定后，此 Key 仅用于所选模型。</small></label>
+  <div v-if="likeAdminKey" class="managed-key-notice"><strong>所有模型通用</strong><span>音色克隆、语音合成和数字人生成共用这把 Key。请使用适用于 {{ selectedProvider?.baseUrl }} 的 Key。同一地址轮换 Key 时，请确认是否仍为原账户，以继续使用已有音色。</span></div>
+  <label v-else><span>适用模型</span><select v-model="form.providerModelId" aria-label="适用模型"><option value="">所有模型通用</option><option v-for="item in providerModels" :key="item.id" :value="item.id">{{ item.displayName }} · {{ item.modelId }}</option><option v-if="missingModel" :value="form.providerModelId">{{ form.modelName || form.modelId || '原绑定模型' }}（已删除或当前不可见）</option></select><small>默认适用于当前服务商下所有模型；指定后，此 Key 仅用于所选模型。</small></label>
   <label><span>API Key</span><input v-model.trim="form.key" type="password" :placeholder="form.id ? '留空保持原 Key 不变' : '输入新的 API Key'" autocomplete="new-password" /><small v-if="singleVoiceKey">保存时会校验 Key 是否能正常访问 MiniMax 语音服务。</small></label>
-  <div class="form-grid-v2"><label v-if="!singleVoiceKey"><span>轮询权重</span><input v-model.number="form.weight" type="number" min="1" max="1000" /></label><label><span>状态</span><select v-model="form.status"><option value="enabled">启用</option><option value="disabled">停用</option></select></label></div>
-  <label v-if="singleVoiceKey && form.id && form.key" class="risk-confirm"><input v-model="form.confirmKeyReplacement" type="checkbox" /><span>我确认更换 Key，并了解已有私有音色可能失效</span></label>
+  <div class="form-grid-v2"><label v-if="!singleKey"><span>轮询权重</span><input v-model.number="form.weight" type="number" min="1" max="1000" /></label><label><span>状态</span><select v-model="form.status"><option value="enabled">启用</option><option value="disabled">停用</option></select></label></div>
+  <label v-if="singleKey && form.id && form.key" class="risk-confirm"><input v-model="form.confirmKeyReplacement" type="checkbox" /><span>{{ likeAdminKey ? "我确认新 Key 适用于当前地址，并了解换账户可能影响已有音色" : "我确认更换 Key，并了解已有私有音色可能失效" }}</span></label>
   <label><span>备注</span><textarea v-model.trim="form.notes" rows="3" /></label>
 </template>
 

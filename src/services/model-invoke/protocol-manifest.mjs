@@ -1,3 +1,5 @@
+import { LIKEADMIN_MODELS } from '../likeadmin-models.mjs'
+
 export const MODEL_TASK_TYPES = Object.freeze([
   'chat',
   'image_generation',
@@ -67,6 +69,11 @@ export const BUILTIN_PROTOCOLS = Object.freeze([
     { taskType: 'image_edit', field: 'submit', method: 'POST', template: '/images/edits' },
   ] }),
   normalizeProtocolDescriptor({ id: 'minimax.t2a', tasks: ['speech_synthesis'], endpoints: [{ taskType: 'speech_synthesis', field: 'submit', method: 'POST', template: '/v1/t2a_v2' }] }),
+  ...LIKEADMIN_MODELS.map(model => normalizeProtocolDescriptor({ id: model.adapter, tasks: [model.task],
+    executor: model.poll ? 'async_job' : 'sync', endpoints: [
+      { taskType: model.task, field: 'submit', method: 'POST', template: model.endpoint },
+      ...(model.poll ? [{ taskType: model.task, field: 'poll', method: 'POST', template: model.poll }] : []),
+    ] })),
   normalizeProtocolDescriptor({ id: 'mock.video_jobs', tasks: ['video_generation'], executor: 'async_job', requiresCredential: false, endpoints: [
     { taskType: 'video_generation', field: 'submit', method: 'POST', template: '/mock/videos' },
     { taskType: 'video_generation', field: 'poll', method: 'GET', template: '/mock/videos/{id}' },

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { MiniMaxAdapter } from './minimax-adapter.mjs'
+import { isLikeAdminProviderId, LIKEADMIN_ORIGIN } from './likeadmin-models.mjs'
 
 const fail = (code, message, statusCode = 409) => Object.assign(new Error(message), { code, statusCode })
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(value)
@@ -20,6 +21,15 @@ export class VoiceDeletionService {
   }
   async listForKey(actor, keyId) {
     const key = await this.key(actor, keyId)
+    if (isLikeAdminProviderId(key.provider_id)) {
+      const [[provider]] = await this.pool.query('SELECT base_url FROM ai_model_providers WHERE id=? AND organization_id=?', [key.provider_id, key.organization_id])
+      if (!provider) return []
+      const origin = provider.base_url
+      const [voices] = await this.pool.query(`SELECT id,name,'active' AS status,user_id AS userId,created_at AS createdAt
+        FROM ai_likeadmin_voices WHERE organization_id=? AND upstream_origin IN (?,?) ORDER BY created_at DESC LIMIT 1000`,
+      [key.organization_id, origin, origin === LIKEADMIN_ORIGIN ? '' : origin])
+      return voices
+    }
     const [rows] = await this.pool.query(`SELECT v.id,v.display_name AS name,v.status,v.user_id AS userId,
       v.created_at AS createdAt FROM ai_private_voices v
       WHERE v.upstream_account_id=? AND v.organization_id=? AND v.status<>'deleted' ORDER BY v.created_at DESC LIMIT 1000`, [key.upstream_account_id, key.organization_id])
@@ -27,6 +37,7 @@ export class VoiceDeletionService {
   }
   async deleteForKey(actor, keyId, input) {
     const key = await this.key(actor, keyId)
+    if (isLikeAdminProviderId(key.provider_id)) throw fail('LIKEADMIN_VOICE_DELETE_UNAVAILABLE', '当前仅支持查看 LikeAdmin 关联音色')
     return this.remove({ organizationId: key.organization_id, accountId: key.upstream_account_id, keyId, actorId: actor.id }, input)
   }
   async deleteForUser(user, input) {
