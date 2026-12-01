@@ -82,20 +82,20 @@ export class LikeAdminMediaRepository {
         WHERE c.id=? AND c.organization_id=? AND c.protocol_adapter=? AND c.upstream_account_id=?
           AND c.status='enabled' AND m.status='enabled' AND m.archived_at IS NULL`,
       [capabilityId, organizationId, model.adapter, key.upstream_account_id])
-      if (!capability) return null
+      if (!capability) continue
       const plan = await pricing.findActiveByCapability(capabilityId, organizationId)
-      if (!plan) return null
+      if (!plan) continue
       const meter = model.kind === 'avatar' && plan.components[0]?.meter === 'audio_seconds' ? 'audio_seconds' : 'request'
       const quote = quotePricing(plan, [usageEvent(meter, meter === 'audio_seconds' ? avatarDurationSec : 1, { phase: 'request' })])
       const points = quote.points
-      if (!quote.lines.length || points > 1_000_000) return null
+      if (!quote.lines.length || points > 1_000_000) continue
       const hasMembershipPrice = Boolean(plan.components[0].pricingCardId)
       quotes[model.kind] = { planId: plan.id, planVersion: plan.version, points, meter,
         ...(meter === 'audio_seconds' ? { durationSec: quote.lines[0].quantity } : {}),
         vendorCost: hasMembershipPrice ? settledCost(quote) : null,
         saleCny: hasMembershipPrice ? settledSale(quote) : null }
     }
-    return { key, quotes, origin: provider.base_url, timeoutMs: Number(provider.timeout_ms) }
+    return Object.keys(quotes).length ? { key, quotes, origin: provider.base_url, timeoutMs: Number(provider.timeout_ms) } : null
   }
 
   async voices(user, origin = LIKEADMIN_ORIGIN) {

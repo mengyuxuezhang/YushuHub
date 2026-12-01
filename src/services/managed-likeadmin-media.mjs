@@ -67,16 +67,23 @@ export class ManagedLikeAdminMedia {
     this.download = download
   }
 
-  async clientStatus(user, durationPricing = false) {
+  async clientStatus(user, pricingVersion) {
     const config = await this.repository.configuration(user.organizationId)
     if (!config) return { mode:'disabled',voices:[] }
     const { clone, speech, avatar } = config.quotes
+    if (pricingVersion !== 'duration-v2' && (!clone || !speech || !avatar)) return { mode:'disabled',voices:[] }
     const status = { mode:'live', voices:await this.repository.voices(user, config.origin) }
-    if (avatar.meter === 'request') return { ...status, prices:{ clone:clone.points, speech:speech.points, avatar:avatar.points } }
-    // Older clients must stop before synthesizing narration if they cannot quote an avatar by duration.
-    if (!durationPricing) return status
-    return { ...status, prices:{ clone:clone.points, speech:speech.points },
-      avatarPricing:{ pointsPerSecond:avatar.points, minSeconds:LIKEADMIN_AVATAR_AUDIO_SECONDS.min, maxSeconds:LIKEADMIN_AVATAR_AUDIO_SECONDS.max } }
+    const durationPricing = avatar?.meter === 'audio_seconds'
+    // Older clients expect a fixed avatar price and must stop before synthesizing narration.
+    if (durationPricing && !['duration', 'duration-v2'].includes(pricingVersion)) return status
+    const prices = {
+      ...(clone ? { clone:clone.points } : {}),
+      ...(speech ? { speech:speech.points } : {}),
+      ...(avatar?.meter === 'request' ? { avatar:avatar.points } : {}),
+    }
+    return { ...status, prices, ...(durationPricing ? {
+      avatarPricing:{ pointsPerSecond:avatar.points, minSeconds:LIKEADMIN_AVATAR_AUDIO_SECONDS.min, maxSeconds:LIKEADMIN_AVATAR_AUDIO_SECONDS.max },
+    } : {}) }
   }
 
   async avatarQuote(user, audio) {

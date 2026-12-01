@@ -50,7 +50,7 @@ export function registerDigitalHumanMediaRoutes(app, { mockDirectory, live, auth
   const ready = (req, res, next) => (mockEnabled || live) && scopeOf(req) ? next() : unavailable(res)
   app.get(route, authenticate, guarded(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store')
-    value(res,useLive() ? await live.clientStatus(clientUser(req),req.query.avatarPricing === 'duration') : { mode:mockEnabled ? 'mock' : 'disabled',voices:list(req) })
+    value(res,useLive() ? await live.clientStatus(clientUser(req),req.query.avatarPricing) : { mode:mockEnabled ? 'mock' : 'disabled',voices:list(req) })
   }))
   app.post(`${route}/clone`, authenticate, ready, (req, res, next) => {
     upload.single('audio')(req, res, error => {
