@@ -407,9 +407,9 @@ export function registerClientApiRoutes(app, deps) {
         }
       }
       if (String(contentType).includes('text/event-stream')) {
-        const { usage: streamUsage, requestId: streamRequestId } = await forwardModelStream(upstream, res, proxyLifecycle)
-        res.end()
-        await finishDeduct(streamUsage, streamRequestId)
+        const { usage: streamUsage, requestId: streamRequestId } = await forwardModelStream(upstream, res, proxyLifecycle, { proofHeaders })
+        if (!res.destroyed) res.end()
+        await finishDeduct(streamUsage, streamRequestId || proxyRequestId)
         await recordModelKeySuccess(context.key.id)
         writeAppLog('model-proxy', JSON.stringify({
           event: 'completed',

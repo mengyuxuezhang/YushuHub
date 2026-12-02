@@ -1,4 +1,6 @@
 function closedError() { return new Error('downstream_closed') }
+const STREAM_DONE = '[DONE]'
+const ENCODED_STREAM_DONE = Buffer.from(STREAM_DONE).toString('base64url')
 
 export function waitForModelDrain(res, signal) {
   if (signal.aborted || res.destroyed || res.writableEnded) return Promise.reject(signal.reason || closedError())
@@ -20,26 +22,75 @@ export function waitForModelDrain(res, signal) {
   })
 }
 
+function isSignedStreamEnd(token, proofHeaders) {
+  if (!proofHeaders?.['x-okpa-proof-nonce'] || typeof token !== 'string') return false
+  const parts = token.split('.')
+  if (parts.length !== 3 || parts.some(part => !part)) return false
+  try {
+    const proof = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+    // This observes the trusted upstream's framing. Desktop still verifies
+    // the signature, sequence and payload on the unchanged response bytes.
+    if (proof.v !== 1 || proof.final !== true || proof.data !== ENCODED_STREAM_DONE
+        || proof.nonce !== proofHeaders['x-okpa-proof-nonce']
+        || proof.requestHash !== proofHeaders['x-okpa-request-hash']) return false
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'))
+    return header.typ === 'OKPA-RESPONSE' && header.alg === 'EdDSA'
+  } catch { return false }
+}
+
 // Metadata parsing never changes the bytes forwarded to Desktop (including signed frames).
-export async function forwardModelStream(upstream, res, lifecycle, maxMetadataLine = 1024 * 1024) {
+export async function forwardModelStream(upstream, res, lifecycle, { maxMetadataLine = 1024 * 1024, proofHeaders } = {}) {
   const reader = upstream.body?.getReader()
   let usage = null, requestId = upstream.headers.get('x-request-id') || ''
   if (!reader) return { usage, requestId }
   const decoder = new TextDecoder()
-  let line = '', discard = false, complete = false
+  let line = '', discard = false, upstreamEnded = false
+  let terminal = false, terminalCandidate = false, dataLines = 0
   const parse = value => {
-    const trimmed = value.trim()
-    if (!trimmed.startsWith('data:')) return
-    const data = trimmed.slice(5).trim()
-    if (!data || data === '[DONE]') return
-    try { const event = JSON.parse(data); if (event.usage) usage = event.usage; if (event.id) requestId = String(event.id) } catch {}
+    if (value === '' || value === '\r') {
+      terminal = dataLines === 1 && terminalCandidate
+      dataLines = 0
+      terminalCandidate = false
+      return
+    }
+    if (!value.startsWith('data:')) return
+    dataLines++
+    const data = value.slice(5).trim()
+    if (data === STREAM_DONE) {
+      terminalCandidate = !proofHeaders?.['x-okpa-proof-nonce']
+      return
+    }
+    try {
+      const event = JSON.parse(data)
+      if (event.usage) usage = event.usage
+      if (event.id) requestId = String(event.id)
+      terminalCandidate = isSignedStreamEnd(event.okpa_proof, proofHeaders)
+    } catch {}
   }
   try {
     while (true) {
       lifecycle.signal.throwIfAborted()
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) { upstreamEnded = true; break }
       lifecycle.touch()
+      // Observe the complete SSE event before exposing it to a client that
+      // closes its HTTP request immediately after the protocol terminator.
+      const pieces = decoder.decode(value, { stream: true }).split('\n')
+      for (let i = 0; i < pieces.length && !terminal; i++) {
+        if (!discard) {
+          if (line.length + pieces[i].length > maxMetadataLine) { discard = true; line = '' }
+          else line += pieces[i]
+        }
+        if (i < pieces.length - 1) {
+          if (!discard) parse(line)
+          else { dataLines++; terminalCandidate = false }
+          line = ''; discard = false
+        }
+      }
+      if (terminal) {
+        if (!res.destroyed && !res.writableEnded) res.write(Buffer.from(value))
+        return { usage, requestId }
+      }
       if (res.destroyed || res.writableEnded) throw closedError()
       if (!res.write(Buffer.from(value))) {
         try { await waitForModelDrain(res, lifecycle.signal) }
@@ -50,22 +101,12 @@ export async function forwardModelStream(upstream, res, lifecycle, maxMetadataLi
           throw error
         }
       }
-      // Bound observation memory even for an oversized/non-newline provider frame.
-      const pieces = decoder.decode(value, { stream: true }).split('\n')
-      for (let i = 0; i < pieces.length; i++) {
-        if (!discard) {
-          if (line.length + pieces[i].length > maxMetadataLine) { discard = true; line = '' }
-          else line += pieces[i]
-        }
-        if (i < pieces.length - 1) { if (!discard) parse(line); line = ''; discard = false }
-      }
     }
     lifecycle.signal.throwIfAborted()
     if (!discard) parse(line + decoder.decode())
-    complete = true
     return { usage, requestId }
   } finally {
-    if (!complete) await reader.cancel().catch(() => {})
+    if (!upstreamEnded) await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }

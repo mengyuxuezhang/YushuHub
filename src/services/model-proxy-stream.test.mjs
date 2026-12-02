@@ -14,6 +14,27 @@ test('SSE bytes and signatures pass unchanged with split UTF8/frames and final u
   const result=await forwardModelStream({body,headers:new Headers()},destination(b=>{out.push(b);return true}),lifecycle())
   assert.equal(Buffer.concat(out).toString(),text);assert.equal(result.requestId,'proof-id');assert.equal(result.usage.total_tokens,3)
 })
+
+test('signed completion is scoped to the request challenge', async () => {
+  const proofHeaders = { 'x-okpa-proof-nonce': 'expected', 'x-okpa-request-hash': 'hash' }
+  const header = Buffer.from(JSON.stringify({ typ: 'OKPA-RESPONSE', alg: 'EdDSA' })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({
+    v: 1, nonce: 'different', requestHash: 'hash', final: true, data: Buffer.from('[DONE]').toString('base64url'),
+  })).toString('base64url')
+  const rejected = `data: ${JSON.stringify({ okpa_proof: `${header}.${payload}.fixture` })}\n\n`
+  const remaining = 'data: {"usage":{"total_tokens":4}}\n\n'
+  const response = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from(rejected))
+      controller.enqueue(Buffer.from(remaining))
+      controller.close()
+    },
+  }))
+  const out = []
+  const result = await forwardModelStream(response, destination(bytes => { out.push(bytes); return true }), lifecycle(), { proofHeaders })
+  assert.equal(result.usage.total_tokens, 4)
+  assert.equal(Buffer.concat(out).toString(), rejected + remaining)
+})
 test('backpressure stops upstream reads until drain and removes listeners',async()=>{
   let reads=0;const out=destination(()=>false)
   const reader={async read(){return ++reads===1?{value:Buffer.from('data: {}\n')}:{done:true}},async cancel(){},releaseLock(){}}
@@ -36,7 +57,7 @@ test('oversized metadata lines are passed through without retaining an unbounded
   const content='data: '+ 'x'.repeat(10000)+'\ndata: {"usage":{"total_tokens":4}}\n'
   const out=[]
   const response=new Response(content,{headers:{'content-type':'text/event-stream'}})
-  const result=await forwardModelStream(response,destination(b=>{out.push(b);return true}),lifecycle(),1024)
+  const result=await forwardModelStream(response,destination(b=>{out.push(b);return true}),lifecycle(),{maxMetadataLine:1024})
   assert.equal(Buffer.concat(out).toString(),content);assert.equal(result.usage.total_tokens,4)
 })
 test('an already aborted drain never leaves handlers behind',async()=>{
