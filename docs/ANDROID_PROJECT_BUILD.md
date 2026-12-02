@@ -10,6 +10,8 @@
 
 ## 构建机
 
+官方构建中心启用托管签名后，首次构建 Android 的项目在没有已发布记录或旧签名标记时自动登记签名。存量项目也适用，无需按项目登记或设置启用日期。已有托管身份会继续使用原证书。已有正式 APK 的项目若还没有托管身份，应沿用原签名。下游管理端需要支持上报 Android 发布信息，中央才能确认是否可以首次登记。
+
 将 Agent Mobile 检出到独立目录，准备 Flutter、Android SDK、JDK、Python 和与源码版本匹配的 arm64 运行时。Windows 构建进程使用以下环境变量：
 
 | 变量 | 用途 |
@@ -20,11 +22,11 @@
 | AI_WORKER_ANDROID_VERSION | Android 应用的三段版本号 |
 | AI_WORKER_ANDROID_FLUTTER | Flutter 命令的绝对路径 |
 | AI_WORKER_ANDROID_APKSIGNER_JAR | Android SDK 签名校验工具的绝对路径 |
-| AI_WORKER_ANDROID_SIGNING_ROOT | 仅构建账号可读的签名配置根路径 |
+| AI_WORKER_ANDROID_SIGNING_ROOT | 旧签名流程使用，仅构建账号可读的签名配置根路径 |
 | AI_WORKER_ANDROID_PYTHON | Python 命令，可省略并使用 PATH 中的 python |
 | AI_WORKER_ANDROID_LEGACY_SOURCE | 设为 1 时继续生成完整源码 ZIP，适用于兼容旧管理端或公开源码仓库尚未就绪的阶段 |
 
-签名根目录按构建中心实际领取的项目 ID 组织。各下游的镜像项目因此可以独立使用签名，即使它们的原始项目 ID 相同。每个项目放置 Gradle 的 key.properties、已有正式 APK 签名证书的 SHA-256 文件 certificate.sha256，以及 identity.json。身份文件包含下游原始 projectId、规范化的下游 HTTPS clientApiUrl（以 /api/ 结尾）和 centerSupplierId（直管项目为空字符串）。构建机同时核对账号服务和构建来源。将签名文件与工作区、产物目录分开保存。
+旧签名流程的签名根目录按构建中心实际领取的项目 ID 组织。各下游的镜像项目因此可以独立使用签名，即使它们的原始项目 ID 相同。每个项目放置 Gradle 的 key.properties、已有正式 APK 签名证书的 SHA-256 文件 certificate.sha256，以及 identity.json。身份文件包含下游原始 projectId、规范化的下游 HTTPS clientApiUrl（以 /api/ 结尾）和 centerSupplierId（直管项目为空字符串）。构建机同时核对账号服务和构建来源。将签名文件与工作区、产物目录分开保存。
 
 构建机根据任务生成临时品牌配置，调用 Agent Mobile 的 tooling/build-managed-android.py，上传签名 APK、品牌 ZIP 和校验元数据。品牌 ZIP 包含 android-build.json、android-brand-icon.png 和 android-release-version.txt。Worker 心跳独立报告支持的构建平台、Android 版本和提交。Android 任务只由版本与完整提交都匹配的 Worker 领取。
 

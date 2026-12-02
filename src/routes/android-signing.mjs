@@ -10,11 +10,7 @@ export function registerAndroidSigningRoutes(app, { findBuildById, findProjectBy
   const socketPath = env.AI_ANDROID_SIGNER_SOCKET
   if (!socketPath) return
   if (!path.isAbsolute(socketPath)) throw new Error('AI_ANDROID_SIGNER_SOCKET must be absolute')
-  const cutoff = Date.parse(env.AI_ANDROID_MANAGED_SIGNING_SINCE || '')
-  if (!Number.isFinite(cutoff)) throw new Error('AI_ANDROID_MANAGED_SIGNING_SINCE must be a fixed deployment date')
-  const ids = value => new Set(String(value || '').split(',').map(id => id.trim()).filter(Boolean))
-  const bootstrap = ids(env.AI_ANDROID_MANAGED_BOOTSTRAP_PROJECTS)
-  const legacy = ids(env.AI_ANDROID_MANAGED_LEGACY_PROJECTS)
+  const legacy = new Set(String(env.AI_ANDROID_MANAGED_LEGACY_PROJECTS || '').split(',').map(id => id.trim()).filter(Boolean))
 
   function callSigner(route, headers, upload) {
     return new Promise((resolve, reject) => {
@@ -47,9 +43,11 @@ export function registerAndroidSigningRoutes(app, { findBuildById, findProjectBy
       if (!context) return res.status(403).json({ success: false, error: '当前 Worker 无权初始化此项目的 Android 签名' })
       const { build, project } = context
       const published = await findLatestAndroidRelease(project.id)
-      const sourceCreatedAt = build.centerSupplierId ? build.brand?.androidProjectCreatedAt : project.createdAt
+      // Compatible downstream admins send the source timestamp alongside Android release information.
+      // Its presence identifies that protocol even when there is no published version to report.
+      const reportsAndroidRelease = !build.centerSupplierId || Number.isFinite(Date.parse(build.brand?.androidProjectCreatedAt))
       const allowCreate = !published && !build.brand?.androidPublishedVersionCode && !legacy.has(project.id)
-        && (bootstrap.has(project.id) || Date.parse(sourceCreatedAt) >= cutoff)
+        && reportsAndroidRelease
       const reply = await callSigner('/identity', { ...headersFor(build), 'x-android-allow-create': allowCreate ? '1' : '0' })
       if (reply.statusCode !== 200) {
         reply.resume()
