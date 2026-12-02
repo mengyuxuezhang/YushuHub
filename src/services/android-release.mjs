@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { isProjectId } from '../utils/slug.mjs'
 import { ANDROID_APK, ANDROID_BRAND, ANDROID_SOURCE, DEFAULT_ANDROID_PUBLIC_SOURCE_REPOSITORY, MAX_ANDROID_BRAND_SIZE, androidBuildArtifacts, androidSharedSource, androidUpdateManifest, validAndroidBuildMetadata } from './android-build-artifacts.mjs'
 import { artifactObjectUrl, sameBucketBuildPrefix, verifyDirectArtifact, verifyR2ReleaseObject } from './direct-build-artifacts.mjs'
 
@@ -30,7 +31,7 @@ export function createAndroidReleaseStarter({ authorize, begin, finish, readBuil
         await finish(build.id, attempt, release)
         await log(build.id, '[admin] Android 正式包及源码已推送\n').catch(() => {})
       } catch (error) {
-        const message = error?.message === '对应 Android 源码提交尚未在公开 GitHub 仓库提供'
+        const message = ['对应 Android 源码提交尚未在公开 GitHub 仓库提供', 'Android 版本号必须大于已发布版本'].includes(error?.message)
           ? error.message : 'Android 推送失败，请检查存储及产物后重试'
         await finish(build.id, attempt, { status: 'failed', error: message }).catch(() => {})
         await log(build.id, '[admin] Android 推送失败\n').catch(() => {})
@@ -45,9 +46,9 @@ async function verifyUploadedAndroid(config, previewUrl, objectKey, file) {
   return verifyDirectArtifact(artifactObjectUrl(previewUrl, file.name), file, 'oss')
 }
 
-export function createAndroidArtifactPublisher({ readSettings, readOssConfig, publicRoot, publicBaseUrl, temporary, copyBuildFile, uploadFile, copyObject, canAccessFile, sourceRepository = DEFAULT_ANDROID_PUBLIC_SOURCE_REPOSITORY, sourceAvailable = publicAndroidSourceAvailable, verifyUploaded = verifyUploadedAndroid }) {
+export function createAndroidArtifactPublisher({ readSettings, readOssConfig, publicRoot, publicBaseUrl, temporary, copyBuildFile, uploadFile, copyObject, canAccessFile, sourceRepository = DEFAULT_ANDROID_PUBLIC_SOURCE_REPOSITORY, sourceAvailable = publicAndroidSourceAvailable, verifyUploaded = verifyUploadedAndroid, findLatestAndroidRelease = async () => null }) {
   return async function publish(build, files) {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(build.id) || !/^[a-z0-9][a-z0-9-]{1,62}$/.test(build.projectId)) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(build.id) || !isProjectId(build.projectId)) {
       throw new Error('Android 发布标识无效')
     }
     const settings = await readSettings()
@@ -68,6 +69,10 @@ export function createAndroidArtifactPublisher({ readSettings, readOssConfig, pu
       if ((await stat(metadataPath)).size > 4096) throw new Error('Android 版本信息异常')
       const metadata = JSON.parse(await readFile(metadataPath, 'utf8'))
       if (!validAndroidBuildMetadata(metadata)) throw new Error('Android 版本信息无效')
+      const previous = await findLatestAndroidRelease(build.projectId)
+      if (previous && previous.buildId !== build.id && metadata.versionCode <= previous.versionCode) {
+        throw new Error('Android 版本号必须大于已发布版本')
+      }
       let sourceInfo
       if (sharedSource) {
         sourceInfo = { sourceRepository, sourceRevision: metadata.sourceRevision, brandSha256: metadata.brandSha256 }

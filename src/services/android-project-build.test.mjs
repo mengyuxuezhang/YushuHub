@@ -2,11 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { projectDownloadInfo } from './project-downloads.mjs'
 
-const project = { id: 'brand-two', status: 'enabled', appName: '品牌移动助手', themeColor: '#0E776D', internalSecret: 'private' }
+const project = { id: 'brand_two', status: 'enabled', appName: '品牌移动助手', themeColor: '#0E776D', internalSecret: 'private' }
 
 test('exports Android build inputs from an enabled project and the configured HTTPS API host', () => {
   assert.deepEqual(projectDownloadInfo(project, 'https://admin.example.test/partner/').androidBuild, {
-    schema: 'agent-mobile-build-v1', projectId: 'brand-two', appName: '品牌移动助手',
+    schema: 'agent-mobile-build-v1', projectId: 'brand_two', appName: '品牌移动助手',
     clientApiUrl: 'https://admin.example.test/partner/api/', themeColor: '#0E776D',
   })
   assert.equal(projectDownloadInfo(project, 'https://admin.example.test/api').androidBuild.clientApiUrl,

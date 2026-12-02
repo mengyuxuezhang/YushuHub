@@ -124,6 +124,7 @@ import { findLatestProjectRelease, findPublishedDesktopFileRelease, findLatestAn
 import { DEFAULT_ANDROID_PUBLIC_SOURCE_REPOSITORY, androidBuildArtifacts, androidSharedSource, isAndroidBuildArtifact } from '../../src/services/android-build-artifacts.mjs'
 import { createAndroidArtifactPublisher, createAndroidReleaseStarter } from '../../src/services/android-release.mjs'
 import { registerBuildRoutes } from '../../src/routes/builds.mjs'
+import { registerAndroidSigningRoutes } from '../../src/routes/android-signing.mjs'
 import { registerMembershipRoutes } from '../../src/routes/memberships.mjs'
 import { registerDailyCheckInRoutes } from '../../src/routes/daily-check-in.mjs'
 import { registerPaymentRoutes } from '../../src/routes/payments.mjs'
@@ -4279,6 +4280,14 @@ async function createCenterBuild(input, supplier) {
   centerBrand.sourceSupplierId = supplierId
   centerBrand.sourceAgentId = normalizeSourceText(brand.sourceAgentId || input?.requestedBy || '', 80)
   centerBrand.sourceProjectId = originalProjectId
+  if (androidSource) {
+    const createdAt = Date.parse(brand.androidProjectCreatedAt || '')
+    if (Number.isFinite(createdAt) && createdAt <= Date.now()) centerBrand.androidProjectCreatedAt = new Date(createdAt).toISOString()
+    const publishedCode = brand.androidPublishedVersionCode
+    if (Number.isSafeInteger(publishedCode) && publishedCode > 1 && publishedCode <= 2_100_000_000) {
+      centerBrand.androidPublishedVersionCode = publishedCode
+    }
+  }
   centerBrand.sourceBuildId = localBuildId
   centerBrand.centerProjectId = project.id
   const grant = validateUploadGrant(brand[privateUploadField], originalProjectId, localBuildId)
@@ -4372,6 +4381,11 @@ async function prepareBuildCenterBrand(build, project, user, publicUrls = {}) {
   brand.sourceAgentId = project.ownerUserId || user?.id || ''
   brand.sourceProjectId = project.id
   brand.sourceBuildId = build.id
+  if (build.target === 'android') {
+    brand.androidProjectCreatedAt = project.createdAt
+    const published = await findLatestAndroidRelease(project.id)
+    if (published) brand.androidPublishedVersionCode = published.versionCode
+  }
   if (visibleSource.directArtifactUploads) {
     brand[privateUploadField] = await projectArtifactUploadGrant(build) || { provider: 'shared-r2' }
   }
@@ -6745,6 +6759,7 @@ const startAndroidReleaseBuild = createAndroidReleaseStarter({
     readSettings: () => getPlatformSettings('platform'),
     readOssConfig: getObjectArtifactConfig,
     sourceRepository: process.env.AI_ANDROID_PUBLIC_SOURCE_REPOSITORY,
+    findLatestAndroidRelease,
     publicRoot: PUBLIC_UPDATE_ROOT,
     publicBaseUrl: PUBLIC_UPDATE_BASE_URL,
     temporary: path.join(repoRoot, 'data', 'android-release-staging'),
@@ -7076,6 +7091,7 @@ async function projectArtifactUploadGrantForClaim(build) {
   if (result.affectedRows !== 1) throw new Error('无法为当前构建签发对象存储授权')
   return grant
 }
+registerAndroidSigningRoutes(app, { findBuildById, findProjectById, findLatestAndroidRelease })
 registerBuildRoutes(app, {
   directBuildUploads,
   officialResources: CENTER_SUPPLIER_MANAGEMENT_ENABLED && process.env.AI_OFFICIAL_AUTHORIZATION_MODE !== 'legacy' ? officialResourceClient({ centerUrl: process.env.AI_LICENSE_CENTER_URL || 'https://license.okpa.cn' }) : null,

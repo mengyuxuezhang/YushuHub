@@ -9,13 +9,17 @@ test('public GET/HEAD alias redirects to the current formal release without auth
   let android = 'https://cdn.example.test/brand/android'
   let signed = null
   let pinned = null
+  const underscoreRelease = {
+    status: 'published', buildId: 'underscore', url: 'https://cdn.example.test/brand_test/build', version: '0.1.3',
+    versionCode: 11191420, publishedAt: '2026-11-19T06:20:00.000Z', size: 8192, sha256: 'b'.repeat(64),
+  }
   const downloads = createProjectDownloadService({
-    findProject: async id => id === 'brand' ? {
+    findProject: async id => ['brand', 'brand_test'].includes(id) ? {
       status: 'enabled', latestDownloadFileName: 'brand-latest-x64.exe',
       menus: [{ key: 'android-download', type: 'external', url: android, visible: true }],
     } : null,
     findLatestRelease: async () => ({ status: 'succeeded', releaseStatus: '', releasedAt: '2026-01-01', releaseUrl: 'https://cdn.example.test/brand/', files: [file] }),
-    findLatestAndroidRelease: async () => signed,
+    findLatestAndroidRelease: async project => project === 'brand_test' ? underscoreRelease : signed,
     findPublishedAndroidRelease: async (project, id) => project === 'brand' && id === pinned?.buildId ? pinned : null,
   })
   const app = express()
@@ -74,6 +78,10 @@ test('public GET/HEAD alias redirects to the current formal release without auth
   assert.match(manifest.headers.get('cache-control'), /no-store/)
   assert.deepEqual(await manifest.json(), { schema: 1, version: '0.1.3+11191420', tag: 'v0.1.3', publishedAt: signed.publishedAt,
     assets: { arm64: { name: 'android-arm64.apk', url: 'https://cdn.example.test/brand/build/android-arm64.apk', size: 8192, sha256: signed.sha256 } } })
+  const underscoreManifest = await request('/api/client/android-download/brand_test/update.json')
+  assert.equal(underscoreManifest.status, 200)
+  assert.equal((await underscoreManifest.json()).assets.arm64.url, 'https://cdn.example.test/brand_test/build/android-arm64.apk')
+  assert.equal((await request('/api/client/android-download/brand-test/update.json')).status, 404)
   assert.equal((await request('/api/client/android-download/other/update.json')).status, 404)
   pinned = signed = { ...signed, buildId: 'published-one', sourceRepository: 'org/mobile', sourceRevision: 'b'.repeat(40) }
   const page = await (await request('/api/client/android-download/brand/file')).text()
@@ -105,7 +113,7 @@ test('desktop and Android update URLs survive local, R2 and OSS releases and pre
       return { version: manifestVersion, releaseNotes: '新版说明', history: [{ version: '3.0.100', releaseNotes: '上一版' }] }
     },
     downloads: createProjectDownloadService({
-      findProject: async id => id === 'brand' ? { status: 'enabled' } : null,
+      findProject: async id => ['brand', 'brand_test'].includes(id) ? { status: 'enabled' } : null,
       findLatestRelease: async () => desktop,
       findPublishedDesktopFile: async (_project, file) => releases.get(file),
       findLatestAndroidRelease: async () => android,

@@ -42,18 +42,23 @@ test('local Android publication checks APK contents and preserves the existing i
   const sha256 = createHash('sha256').update(files[names[0]]).digest('hex')
   const metadata = { version: '0.1.3', versionCode: 11190123, size: files[names[0]].length, sha256 }
   files[names[2]] = JSON.stringify(metadata)
+  let previous
   const publish = createAndroidArtifactPublisher({
+    findLatestAndroidRelease: async () => previous,
     readSettings: async () => ({ artifactStorageMode: 'local' }), readOssConfig: () => ({}),
     publicRoot, publicBaseUrl: 'https://example.test/updates/ai/', temporary: path.join(root, 'staging'),
     copyBuildFile: async (_build, file, target) => writeFile(path.join(target, file), files[file]),
     canAccessFile: async () => true,
   })
-  const build = { id: 'demo', projectId: 'brand' }
+  const build = { id: 'demo', projectId: 'brand_test' }
   const release = await publish(build, names)
-  assert.deepEqual(release, { ...metadata, url: 'https://example.test/updates/ai/android/brand/demo/' })
-  const target = path.join(publicRoot, 'android', 'brand', 'demo')
+  assert.deepEqual(release, { ...metadata, url: 'https://example.test/updates/ai/android/brand_test/demo/' })
+  const target = path.join(publicRoot, 'android', 'brand_test', 'demo')
   assert.deepEqual((await readdir(target)).sort(), ['android-arm64.apk', 'android-source.zip'])
   assert.deepEqual(await publish(build, names), release)
+  previous = { buildId: 'newer', versionCode: metadata.versionCode + 1 }
+  await assert.rejects(publish(build, names), /版本号必须大于已发布版本/)
+  previous = null
   files[names[0]] = 'another demo APK'
   await assert.rejects(publish(build, names), /APK 校验失败/)
   assert.equal(await readFile(path.join(target, 'android-arm64.apk'), 'utf8'), 'a demo APK')

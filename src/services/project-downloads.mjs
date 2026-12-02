@@ -1,3 +1,4 @@
+import { isProjectId } from '../utils/slug.mjs'
 import { projectAndroidBuild } from './android-project-build.mjs'
 import { ANDROID_BRAND, ANDROID_SOURCE, DEFAULT_ANDROID_PUBLIC_SOURCE_REPOSITORY, androidPublishedFile, androidSharedSource, androidSourceRepositoryUrl, androidUpdateManifest } from './android-build-artifacts.mjs'
 
@@ -74,7 +75,7 @@ export function createProjectDownloadService({ findProject, findLatestRelease, f
       return releasedFiles(release).includes(fileName) ? releasedFileUrl(release, fileName) : null
     },
     async resolveAndroid(projectId, kind = 'page', buildId = '') {
-      if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(projectId)) return null
+      if (!isProjectId(projectId)) return null
       const project = await findProject(projectId)
       if (project?.status !== 'enabled') return null
       if (buildId && (!['apk', 'source'].includes(kind) || !/^[A-Za-z0-9_-]{1,64}$/.test(buildId))) return null

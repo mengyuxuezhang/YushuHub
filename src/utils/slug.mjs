@@ -8,9 +8,13 @@ export function slugify(value, fallback = 'ai') {
   return slug || fallback
 }
 
+export function isProjectId(value) {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{1,62}$/.test(value)
+}
+
 export function safeProjectId(value) {
   const id = String(value || '').trim().toLowerCase()
-  if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(id)) {
+  if (!isProjectId(id)) {
     throw new Error('项目 ID 只能使用小写字母、数字、短横线或下划线，长度 2-63 位')
   }
   return id

@@ -1,6 +1,8 @@
+import { isProjectId } from '../utils/slug.mjs'
+
 export function projectAndroidBuild(project, adminBaseUrl) {
   const { id, appName, status } = project
-  if (status !== 'enabled' || typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{1,62}$/.test(id)) return null
+  if (status !== 'enabled' || !isProjectId(id)) return null
   if (typeof appName !== 'string' || !appName.trim() || appName.length > 80 || /[\x00-\x1f\x7f]/.test(appName)) return null
   try {
     const url = new URL(adminBaseUrl)
