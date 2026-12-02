@@ -6,6 +6,8 @@ import { normalizeConsumptionMultiplier } from '../services/model-pricing.mjs'
 import { assertLikeAdminPlan, isLikeAdminModelId } from '../services/likeadmin-models.mjs'
 
 const SYSTEM_MODEL_SQL = SYSTEM_MANAGED_MODEL_IDS.map(() => '?').join(',')
+const isProtectedPlan = row => row.sync_source === 'center' ||
+  isSystemManagedModelId(row.provider_model_id) || isLikeAdminModelId(row.provider_model_id)
 const systemScope = (organizationId, organizationColumn = 'p.organization_id', modelColumn = 'p.provider_model_id') => ({
   clause: `(${organizationColumn}=? OR ${modelColumn} IN (${SYSTEM_MODEL_SQL}))`,
   values: [organizationId, ...SYSTEM_MANAGED_MODEL_IDS],
@@ -31,6 +33,7 @@ function componentRow(row) {
     salePoints: Number(row.sale_points),
     metadata,
     pricingCardId: String(metadata.pricingCardId || ''),
+    builtinUnitPriceCny: metadata.builtinUnitPriceCny ?? null,
     salePriceCny: Number(metadata.salePriceCny || 0),
     membershipSnapshot: metadata.membershipSnapshot && typeof metadata.membershipSnapshot === 'object' ? metadata.membershipSnapshot : null,
     status: row.status,
@@ -54,7 +57,7 @@ function planRow(row, components = []) {
     status: row.status,
     consumptionMultiplier: normalizeConsumptionMultiplier(row.consumption_multiplier, 1),
     effectiveAt: row.effective_at,
-    isProtected: row.sync_source === 'center' || isSystemManagedModelId(row.provider_model_id),
+    isProtected: isProtectedPlan(row),
     components,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -107,7 +110,7 @@ export class PricingPlanRepository {
       const [[capability]] = await connection.query(`SELECT c.*,m.provider_id FROM ai_model_task_capabilities c
         JOIN ai_provider_models m ON m.id=c.provider_model_id WHERE c.id=? AND m.archived_at IS NULL AND ${scope.clause} FOR UPDATE`, [input.capabilityId, ...scope.values])
       if (!capability || capability.task_type !== normalized.taskType) throw Object.assign(new Error('模型能力不存在或任务类型不匹配'), { statusCode: 404 })
-      if (isLikeAdminModelId(capability.provider_model_id)) assertLikeAdminPlan(normalized)
+      if (isLikeAdminModelId(capability.provider_model_id)) assertLikeAdminPlan(normalized, capability.provider_model_id.split('-').at(-1))
       else if (normalized.taskType === 'video_generation') throw new Error('当前仅支持为 LikeAdmin 数字人配置视频计费')
       if (normalized.taskType.startsWith('image_') && normalized.status === 'enabled') {
         const config = configuredImageSpecs(capability.config_json)
@@ -158,7 +161,7 @@ export class PricingPlanRepository {
       if (!row) throw Object.assign(new Error('计费方案不存在'), { statusCode: 404 })
       if (status === 'enabled' && isLikeAdminModelId(row.provider_model_id)) {
         const [components] = await connection.query('SELECT * FROM ai_model_pricing_components WHERE plan_id=? ORDER BY sort_order,id', [id])
-        assertLikeAdminPlan(planRow(row, components.map(componentRow)), { allowLegacyAvatar: true })
+        assertLikeAdminPlan(planRow(row, components.map(componentRow)), row.provider_model_id.split('-').at(-1), { allowLegacyAvatar: true })
       }
       if (status === 'enabled' && row.task_type?.startsWith('image_')) {
         const [[capability]] = await connection.query('SELECT config_json FROM ai_model_task_capabilities WHERE id=? FOR UPDATE', [row.capability_id])
@@ -183,10 +186,10 @@ export class PricingPlanRepository {
       const [[row]] = await connection.query(`SELECT p.*,m.model_type FROM ai_model_pricing_plans p
         JOIN ai_provider_models m ON m.id=p.provider_model_id WHERE p.id=? AND m.archived_at IS NULL AND ${scope.clause} FOR UPDATE`, [id, ...scope.values])
       if (!row) throw Object.assign(new Error('计费方案不存在'), { statusCode: 404 })
-      if (row.status === 'enabled') throw new Error('生效中的计费方案不能删除，请先停用')
-      if (row.sync_source === 'center' || isSystemManagedModelId(row.provider_model_id)) {
+      if (isProtectedPlan(row)) {
         throw new Error('系统内置或中心托管计费方案不允许删除，可直接编辑报价')
       }
+      if (row.status === 'enabled') throw new Error('生效中的计费方案不能删除，请先停用')
       const [[usage]] = await connection.query(`SELECT COUNT(*) AS total FROM ai_model_operations
         WHERE capability_id=? AND JSON_UNQUOTE(JSON_EXTRACT(pricing_snapshot_json,'$.plan.id'))=?`, [row.capability_id, id])
       if (Number(usage?.total || 0)) throw new Error('该计费方案已有结算记录，为保证审计完整不能删除')

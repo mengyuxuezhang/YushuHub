@@ -1,7 +1,7 @@
 import { normalizeLedgerSource } from '../services/credit-ledger-source.mjs'
 import { randomUUID } from 'node:crypto'
 import { selectEligibleModelKeys } from '../services/model-key-scope.mjs'
-import { LIKEADMIN_MODELS, LIKEADMIN_ORIGIN, likeAdminAccountId, likeAdminProviderId } from '../services/likeadmin-models.mjs'
+import { LIKEADMIN_MODELS, LIKEADMIN_ORIGIN, LIKEADMIN_SPEECH_MAX_CHARACTERS, likeAdminAccountId, likeAdminProviderId } from '../services/likeadmin-models.mjs'
 import { quotePricing, usageEvent } from '../services/compound-pricing.mjs'
 import { PricingPlanRepository } from './pricing-plans.mjs'
 import { settledCost, settledSale } from '../services/vendor-cost.mjs'
@@ -65,7 +65,10 @@ export class LikeAdminMediaRepository {
     finally { db.release() }
   }
 
-  async configuration(organizationId, { db = this.pool, kinds = LIKEADMIN_MODELS, lock = false, avatarDurationSec = 1 } = {}) {
+  async configuration(organizationId, {
+    db = this.pool, kinds = LIKEADMIN_MODELS, lock = false, avatarDurationSec = 1,
+    speechCharacters = LIKEADMIN_SPEECH_MAX_CHARACTERS,
+  } = {}) {
     if (!organizationId) return null
     const providerId = likeAdminProviderId(organizationId)
     const [[provider]] = await db.query(`SELECT base_url,timeout_ms FROM ai_model_providers
@@ -85,15 +88,23 @@ export class LikeAdminMediaRepository {
       if (!capability) continue
       const plan = await pricing.findActiveByCapability(capabilityId, organizationId)
       if (!plan) continue
-      const meter = model.kind === 'avatar' && plan.components[0]?.meter === 'audio_seconds' ? 'audio_seconds' : 'request'
-      const quote = quotePricing(plan, [usageEvent(meter, meter === 'audio_seconds' ? avatarDurationSec : 1, { phase: 'request' })])
+      const meter = plan.components[0]?.meter
+      const quantity = { request: 1, audio_seconds: avatarDurationSec, billable_characters: speechCharacters }[meter]
+      if (quantity === undefined) continue
+      const quoteUsage = amount => quotePricing(plan, [usageEvent(meter, amount, { phase: 'request' })])
+      const quote = quoteUsage(quantity)
       const points = quote.points
       if (!quote.lines.length || points > 1_000_000) continue
-      const hasMembershipPrice = Boolean(plan.components[0].pricingCardId)
+      const hasCnyPrice = plan.components[0].metadata.salePriceCny != null
       quotes[model.kind] = { planId: plan.id, planVersion: plan.version, points, meter,
         ...(meter === 'audio_seconds' ? { durationSec: quote.lines[0].quantity } : {}),
-        vendorCost: hasMembershipPrice ? settledCost(quote) : null,
-        saleCny: hasMembershipPrice ? settledSale(quote) : null }
+        ...(meter === 'billable_characters' ? {
+          characters: quantity,
+          // Existing clients authorize the published 500-character ceiling before Agent writes the text.
+          maxPoints: quantity === LIKEADMIN_SPEECH_MAX_CHARACTERS ? points : quoteUsage(LIKEADMIN_SPEECH_MAX_CHARACTERS).points,
+        } : {}),
+        vendorCost: hasCnyPrice ? settledCost(quote) : null,
+        saleCny: hasCnyPrice ? settledSale(quote) : null }
     }
     return Object.keys(quotes).length ? { key, quotes, origin: provider.base_url, timeoutMs: Number(provider.timeout_ms) } : null
   }
@@ -121,7 +132,7 @@ export class LikeAdminMediaRepository {
     return rows
   }
 
-  async reserve(user, { id, kind, projectId = '', fingerprint, confirmedPoints, voiceName = '', voiceOrigin, audioAssetId = '', avatarDurationSec, confirmedMeter }) {
+  async reserve(user, { id, kind, projectId = '', fingerprint, confirmedPoints, voiceName = '', voiceOrigin, audioAssetId = '', avatarDurationSec, confirmedMeter, speechCharacters }) {
     return this.transaction(async db => {
       const [[account]] = await db.query("SELECT credit_balance,cost_department_id FROM ai_end_users WHERE organization_id=? AND id=? AND status='enabled' FOR UPDATE", [user.organizationId,user.id])
       if (!account) throw mediaFailure('LIKEADMIN_FORBIDDEN', 403)
@@ -131,7 +142,7 @@ export class LikeAdminMediaRepository {
         return { task: previous, created: false }
       }
       const configuration = await this.configuration(user.organizationId, {
-        db, kinds: LIKEADMIN_MODELS.filter(model => model.kind === kind), lock: true, avatarDurationSec,
+        db, kinds: LIKEADMIN_MODELS.filter(model => model.kind === kind), lock: true, avatarDurationSec, speechCharacters,
       })
       if (!configuration) throw mediaFailure('LIKEADMIN_DISABLED')
       const { quotes, origin, timeoutMs } = configuration
@@ -141,7 +152,7 @@ export class LikeAdminMediaRepository {
       const price = quotes[kind]
       const { points } = price
       if (kind === 'avatar' && price.meter !== (confirmedMeter ?? 'request')) throw mediaFailure('LIKEADMIN_PRICE_CHANGED')
-      if (confirmedPoints !== undefined && points !== confirmedPoints) throw mediaFailure('LIKEADMIN_PRICE_CHANGED')
+      if (confirmedPoints !== undefined && (price.maxPoints ?? points) !== confirmedPoints) throw mediaFailure('LIKEADMIN_PRICE_CHANGED')
       if (Number(account.credit_balance) < points) throw mediaFailure('ADMIN_CREDITS_EXHAUSTED',402)
       await db.query('UPDATE ai_end_users SET credit_balance=credit_balance-? WHERE organization_id=? AND id=?', [points,user.organizationId,user.id])
       await db.query(`INSERT INTO ai_likeadmin_tasks

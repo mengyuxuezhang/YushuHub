@@ -1,7 +1,7 @@
 import { imageBillingMode } from './image-task-billing.mjs'
 import { normalizePricingPlan, pricingSnapshot, quotePricing } from './compound-pricing.mjs'
-import { isLikeAdminModelId } from './likeadmin-models.mjs'
-import { salePointsFromCny } from './membership-packages.mjs'
+import { isLikeAdminModelId, LIKEADMIN_DEFAULT_UNIT_PRICE_CNY } from './likeadmin-models.mjs'
+import { membershipPricingMetadata, salePointsFromCny } from './membership-packages.mjs'
 
 const TASK_GROUPS = Object.freeze({
   overview: [], text: ['chat', 'web_search'], image: ['image_generation', 'image_edit'],
@@ -63,14 +63,17 @@ export function validatePricingForTask(plan) {
 }
 
 export class PricingPlanService {
-  constructor(repository, { membershipCards = null } = {}) {
+  constructor(repository, { membershipCards = null, ensureOrganizationPricing = null } = {}) {
     this.repository = repository
     this.membershipCards = membershipCards
+    this.ensureOrganizationPricing = ensureOrganizationPricing
   }
 
   async list(input = {}, organizationId = '') {
     const requested = String(input.taskType || '')
     const group = String(input.group || '')
+    if (['speech_synthesis', 'video_generation'].includes(requested) ||
+      (!requested && ['audio', 'video', 'overview', ''].includes(group))) await this.ensureOrganizationPricing?.(organizationId)
     if (requested) return this.repository.list({ organizationId, taskType: requested, providerId: String(input.providerId || '') })
     if (group && group !== 'overview' && TASK_GROUPS[group]) {
       const lists = await Promise.all(TASK_GROUPS[group].map(taskType => this.repository.list({ organizationId, taskType, providerId: String(input.providerId || '') })))
@@ -81,11 +84,12 @@ export class PricingPlanService {
 
   async save(input = {}, organizationId = '', actorId = '') {
     if (!input.capabilityId) throw new Error('请选择模型任务能力')
+    const likeAdmin = isLikeAdminModelId(String(input.capabilityId).replace(/-cap$/, ''))
     if (['embedding', 'rerank'].includes(input.taskType) ||
-      (input.taskType === 'video_generation' && !isLikeAdminModelId(String(input.capabilityId).replace(/-cap$/, '')))) {
+      (input.taskType === 'video_generation' && !likeAdmin)) {
       throw new Error('该模型类型的计费功能正在开发中，暂不支持配置')
     }
-    const components = await this.resolveMembershipPricing(Array.isArray(input.components) ? input.components : [], actorId)
+    const components = await this.resolveMembershipPricing(Array.isArray(input.components) ? input.components : [], actorId, likeAdmin)
     const enrichedInput = { ...input, components }
     const normalized = normalizePricingPlan({ taskType: input.taskType, version: 1, status: input.status,
       consumptionMultiplier: input.consumptionMultiplier, components: applyManagedPricingDefaults(components, input.taskType) })
@@ -94,12 +98,20 @@ export class PricingPlanService {
     return this.repository.save(enrichedInput, normalized, organizationId)
   }
 
-  async resolveMembershipPricing(components = [], actorId = '') {
+  async resolveMembershipPricing(components = [], actorId = '', likeAdmin = false) {
     if (!components.length) return components
     if (!this.membershipCards) throw new Error('会员卡套餐服务不可用，请检查服务配置')
     if (!actorId) throw new Error('无法识别当前操作者，请重新登录')
     return Promise.all(components.map(async (item) => {
-      const cardId = String(item?.pricingCardId || item?.metadata?.pricingCardId || '').trim()
+      const cardId = String(item?.pricingCardId ?? item?.metadata?.pricingCardId ?? '').trim()
+      if (!cardId && likeAdmin) {
+        const salePriceCny = Number(item.salePriceCny ?? item.metadata?.salePriceCny)
+        if (!Number.isFinite(salePriceCny) || salePriceCny < 0) throw new Error('请填写有效的销售价格')
+        return {
+          ...item, salePriceCny, salePoints: Number((salePriceCny / LIKEADMIN_DEFAULT_UNIT_PRICE_CNY).toFixed(6)),
+          metadata: { salePriceCny, builtinUnitPriceCny: LIKEADMIN_DEFAULT_UNIT_PRICE_CNY },
+        }
+      }
       if (!cardId) throw new Error('请为每个计费项选择套餐')
       const card = await this.membershipCards.findPackage(cardId, actorId)
       if (!card) throw new Error('所选套餐不存在或不属于当前账号')
@@ -107,27 +119,14 @@ export class PricingPlanService {
       if (card.unitPriceCny === null) throw new Error(`套餐「${card.name}」未设置价格或赠送积分，无法计算积分单价`)
       const salePriceCny = Number(item.salePriceCny ?? item.metadata?.salePriceCny)
       if (!Number.isFinite(salePriceCny) || salePriceCny < 0) throw new Error(`请填写套餐「${card.name}」对应的有效销售价格`)
+      const metadata = { ...item.metadata, ...membershipPricingMetadata(card, salePriceCny) }
+      delete metadata.builtinUnitPriceCny
       return {
         ...item,
         pricingCardId: card.id,
         salePriceCny,
         salePoints: salePointsFromCny(salePriceCny, card.package),
-        metadata: {
-          ...(item.metadata && typeof item.metadata === 'object' ? item.metadata : {}),
-          pricingCardId: card.id,
-          pricingCardName: card.name,
-          salePriceCny,
-          membershipSnapshot: {
-            cardId: card.id,
-            cardName: card.name,
-            packageName: card.package.name,
-            price: card.package.price,
-            bonusPoints: card.package.bonusPoints,
-            durationDays: card.package.durationDays,
-            pointsDurationDays: card.package.pointsDurationDays,
-            unitPriceCny: card.unitPriceCny,
-          },
-        },
+        metadata,
       }
     }))
   }

@@ -34,3 +34,21 @@ export function salePointsFromCny(salePriceCny, membershipPackage) {
   if (unitPriceCny === null) throw new Error('所选套餐未设置有效价格与赠送积分，无法计算积分单价')
   return round6(salePrice / unitPriceCny)
 }
+
+export function membershipPricingMetadata(card, salePriceCny) {
+  return {
+    pricingCardId: card.id,
+    pricingCardName: card.name,
+    salePriceCny,
+    membershipSnapshot: {
+      cardId: card.id,
+      cardName: card.name,
+      packageName: card.package.name,
+      price: card.package.price,
+      bonusPoints: card.package.bonusPoints,
+      durationDays: card.package.durationDays,
+      pointsDurationDays: card.package.pointsDurationDays,
+      unitPriceCny: card.unitPriceCny,
+    },
+  }
+}

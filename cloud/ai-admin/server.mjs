@@ -83,7 +83,7 @@ import {
   normalizeImageGenerationResponse,
   calculateImageBillingPoints,
 } from '../../src/services/image-generation.mjs'
-import { seedBuiltinAudioModels, seedBuiltinLikeAdmin } from '../../src/services/builtin-model-seeding.mjs'
+import { seedBuiltinAudioModels, seedBuiltinLikeAdmin, seedBuiltinLikeAdminPricing } from '../../src/services/builtin-model-seeding.mjs'
 import { isLikeAdminModelId, isLikeAdminProviderId, likeAdminProviderId } from '../../src/services/likeadmin-models.mjs'
 import { migrateLikeAdminConfiguration } from '../../src/services/likeadmin-config-migration.mjs'
 import { registerRedeemCodeRoutes } from '../../src/routes/redeem-codes.mjs'
@@ -5146,10 +5146,19 @@ async function seedDefaultModelProviderData() {
   await seedBuiltinAudioModels(db())
 }
 
-async function listModelProviders(actor = null, scope = null) {
-  if (scope?.organizationId && !await findModelProviderById(likeAdminProviderId(scope.organizationId))) {
-    await seedBuiltinLikeAdmin(db(), scope.organizationId)
+async function ensureLikeAdminModels(organizationId) {
+  if (organizationId && !await findModelProviderById(likeAdminProviderId(organizationId))) {
+    await seedBuiltinLikeAdmin(db(), organizationId)
   }
+}
+
+async function ensureLikeAdminPricing(organizationId) {
+  await ensureLikeAdminModels(organizationId)
+  await seedBuiltinLikeAdminPricing(db(), organizationId)
+}
+
+async function listModelProviders(actor = null, scope = null) {
+  await ensureLikeAdminModels(scope?.organizationId)
   const rows = await queryModelProviders(db(), actor, scope)
   return rows.map((row) => ({
     ...normalizeModelProvider(row),
@@ -6954,9 +6963,11 @@ const likeAdminMedia = new ManagedLikeAdminMedia({ repository:new LikeAdminMedia
 registerDigitalHumanMediaRoutes(app, { mockDirectory: process.env.LIKEADMIN_MEDIA_MOCK_DIR, live:likeAdminMedia })
 const protocolManifest = new ProtocolManifestRegistry(BUILTIN_PROTOCOLS)
 const modelServiceV2Sync = new ModelServiceV2Sync(voicePool, protocolManifest)
-registerModelCapabilityRoutes(app, new ModelCapabilityService(voicePool, protocolManifest))
+registerModelCapabilityRoutes(app, new ModelCapabilityService(voicePool, protocolManifest), ensureLikeAdminModels)
 const membershipCardRepository = new MembershipCardRepository(voicePool)
-const pricingPlanService = new PricingPlanService(pricingPlanRepository, { membershipCards: membershipCardRepository })
+const pricingPlanService = new PricingPlanService(pricingPlanRepository, {
+  membershipCards: membershipCardRepository, ensureOrganizationPricing: ensureLikeAdminPricing,
+})
 registerPricingCenterRoutes(app, pricingPlanService)
 const modelOperations = new ModelOperationRepository(voicePool)
 const modelInvocation = new ModelInvocationService(new ProtocolAdapterRegistry(protocolManifest, [new MockVideoJobAdapter(), new MockEmbeddingAdapter()]))
@@ -7151,6 +7162,7 @@ await initLikeAdminMediaSchema(voicePool)
 const [likeAdminOrganizations] = await db().query("SELECT id FROM ai_organizations WHERE status='enabled'")
 for (const organization of likeAdminOrganizations) await seedBuiltinLikeAdmin(db(), organization.id)
 await migrateLikeAdminConfiguration(voicePool, voiceCredentialVault)
+for (const organization of likeAdminOrganizations) await seedBuiltinLikeAdminPricing(db(), organization.id)
 let pollingLikeAdmin = false
 setInterval(async () => {
   if (pollingLikeAdmin) return

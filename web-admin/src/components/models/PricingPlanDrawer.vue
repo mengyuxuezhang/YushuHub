@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { imageBillingMode, imagePricingComponents, type ImageBillingMode } from '@/utils/image-pricing'
 import { Plus, X } from '@lucide/vue'
 import { formatPoints, formatUnitPriceCny, pointsFromSalePrice } from '@/utils/pricing-points'
+import { unitLabel } from '@/utils/pricing-labels'
 import type { MembershipPricingOption, ModelCapability, PricingComponent, PricingMeter } from '@/types/pricing-center'
 
 const props = defineProps<{
@@ -11,7 +12,7 @@ const props = defineProps<{
   form: {
     sourcePlanId: string
     capabilityId: string
-    status: 'draft' | 'enabled'
+    status: 'draft' | 'enabled' | 'disabled'
     consumptionMultiplier: number
     components: PricingComponent[]
   }
@@ -31,6 +32,7 @@ const emit = defineEmits<{
 }>()
 
 const likeAdmin = computed(() => props.selectedCapability?.protocolAdapter.startsWith('likeadmin.'))
+const likeAdminSpeech = computed(() => props.selectedCapability?.protocolAdapter === 'likeadmin.tts')
 const imageTask = computed(() => props.selectedCapability?.taskType.startsWith('image_'))
 const imageMode = computed(() => imageBillingMode(props.form.components))
 function changeImageMode(mode: ImageBillingMode, detailed = false) {
@@ -57,6 +59,7 @@ function membershipOption(item: PricingComponent) {
   return props.membershipOptions.find(option => option.id === item.pricingCardId)
 }
 function unitPriceOf(item: PricingComponent) {
+  if (likeAdmin.value && !item.pricingCardId) return item.builtinUnitPriceCny ?? 0.01
   return membershipOption(item)?.unitPriceCny ?? null
 }
 function calculatedPoints(item: PricingComponent) {
@@ -69,15 +72,6 @@ function optionLabel(option: MembershipPricingOption) {
   return option.usable ? `${option.name} · 1 积分 ${formatUnitPriceCny(option.unitPriceCny)}` : `${option.name} · ${option.reason}`
 }
 
-function unitLabel(item: PricingComponent) {
-  if (['input_tokens', 'output_tokens', 'cached_tokens'].includes(item.meter)) return '每百万 Token'
-  if (item.meter === 'billable_characters') return '每千计费字符'
-  if (item.meter === 'audio_seconds') return item.unitSize === 1 ? '每秒' : '每分钟'
-  if (item.meter === 'image') return '每张'
-  if (item.meter === 'additional_input_images') return '每张额外参考图'
-  if (item.meter === 'resource_activation' || item.meter === 'request') return '每次'
-  return '每单位'
-}
 </script>
 
 <template>
@@ -97,7 +91,7 @@ function unitLabel(item: PricingComponent) {
             <div class="section-heading"><span>1</span><div><h3>方案信息</h3><p>选择模型能力，并设置客户端展示的消费倍率。</p></div></div>
             <div class="form-grid-v2 plan-grid">
               <label><span>模型任务能力</span><select v-model="form.capabilityId" :title="selectedCapability ? `${selectedCapability.displayName} · ${selectedCapability.taskType}` : ''" :disabled="Boolean(form.sourcePlanId)"><option v-for="item in capabilities" :key="item.id" :value="item.id">{{ item.displayName }} · {{ item.taskType }}</option></select></label>
-              <label><span>发布状态</span><select v-model="form.status"><option value="enabled">立即启用</option><option value="draft">保存草稿</option></select></label>
+              <label><span>发布状态</span><select v-model="form.status"><option value="enabled">立即启用</option><option value="draft">保存草稿</option><option v-if="form.sourcePlanId" value="disabled">保持停用</option></select></label>
               <label v-if="!likeAdmin"><span>用户消费倍率</span><input v-model.number="form.consumptionMultiplier" type="number" min="0" step="0.01" /><small>可设为 0.00，保留两位小数；仅用于客户端价格感知，不重复参与积分结算。</small></label>
             </div>
           </section>
@@ -114,22 +108,23 @@ function unitLabel(item: PricingComponent) {
             <article v-for="(item,index) in form.components" :key="index" class="component-card">
               <div class="component-title"><strong>{{ imageTask ? imageItemLabel(item) : meterLabels[item.meter] }}</strong><span>{{ unitLabel(item) }}</span><button v-if="!imageTask && !likeAdmin" class="text-button danger" @click="emit('removeComponent', index)">移除</button></div>
               <div class="form-grid-v2 component-grid">
-                <label v-if="!imageTask && !likeAdmin"><span>计量项</span><select v-model="item.meter" @change="emit('resetMeter', item)"><option v-for="key in meterOptions" :key="key" :value="key">{{ meterLabels[key] }}</option></select></label>
+                <label v-if="!imageTask && (!likeAdmin || likeAdminSpeech)"><span>计量项</span><select v-model="item.meter" @change="emit('resetMeter', item)"><option v-for="key in meterOptions" :key="key" :value="key">{{ meterLabels[key] }}</option></select></label>
                 <label v-if="!imageTask && !likeAdmin"><span>扣费阶段</span><select v-model="item.phase"><option value="request">请求</option><option value="preview">试听</option><option value="activation">首次启用</option><option value="usage">实际用量</option></select></label>
                 <label v-if="!imageTask && item.meter==='image'"><span>图片规格</span><select v-model="item.dimensions.resolution"><option value="1K">1K</option><option value="1.5K">1.5K</option><option value="2K">2K</option></select></label>
-                <label v-if="!imageTask"><span>套餐</span><select v-model="item.pricingCardId"><option value="">请选择套餐</option><option v-for="option in membershipOptions" :key="option.id" :value="option.id" :disabled="!option.usable">{{ optionLabel(option) }}</option></select><small v-if="!membershipOptions.some(option => option.usable)">请先在会员卡中设置价格与赠送积分。</small></label>
+                <label v-if="!imageTask"><span>积分换算</span><select v-model="item.pricingCardId"><option value="">{{ likeAdmin ? '系统默认 · 1 元 = 100 积分' : '请选择套餐' }}</option><option v-for="option in membershipOptions" :key="option.id" :value="option.id" :disabled="!option.usable">{{ optionLabel(option) }}</option><option v-if="item.pricingCardId && !membershipOption(item)" :value="item.pricingCardId" disabled>当前套餐不可用</option></select><small v-if="!likeAdmin && !membershipOptions.some(option => option.usable)">请先在会员卡中设置价格与赠送积分。</small></label>
                 <label><span>厂商成本（{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '元/秒' : '人民币' }}）</span><input v-model.number="item.costAmount" type="number" min="0" step="0.000001" /></label>
                 <label><span>销售价格（{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '元/秒' : '人民币' }}）</span><input v-model.number="item.salePriceCny" type="number" min="0" step="0.000001" /><small>{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '按实际驱动音频时长计费。' : `计费单位为${unitLabel(item)}。` }}</small></label>
                 <label><span>积分（自动计算）</span><output class="points-output">{{ calculatedPoints(item) }}</output><small v-if="unitPriceOf(item) !== null">积分 = 销售价格 ÷ {{ formatUnitPriceCny(unitPriceOf(item)) }}</small><small v-else>选择有效套餐后自动计算。</small></label>
               </div>
 
-              <div v-if="item.meter==='billable_characters'" class="component-foot">MiniMax：汉字计 2 个字符，其他字符计 1 个；按比例收费，不足千字不取整。试听按上限确认额度，实际少用退回。</div>
+              <div v-if="likeAdminSpeech && item.meter === 'billable_characters'" class="component-foot">LikeAdmin 同步语音合成单次最多 500 字符，按实际文本字符数结算。</div>
+              <div v-else-if="item.meter === 'billable_characters'" class="component-foot">MiniMax：汉字计 2 个字符，其他字符计 1 个；按比例收费，不足千字不取整。试听按上限确认额度，实际少用退回。</div>
               <div v-if="snapshotChanged(item)" class="component-foot component-warning">会员卡单价已变更或原套餐不可用，保存将按当前所选套餐的单价重新计算积分。</div>
-              <div class="component-foot">厂商成本与销售价格均为人民币；积分按所选会员卡套餐的积分单价自动计算，用于桌面端扣费。</div>
+              <div class="component-foot">{{ likeAdmin ? '桌面端按上方显示的积分单价扣费。' : '积分按所选会员卡套餐的积分单价自动计算，用于桌面端扣费。' }}</div>
             </article>
           </section>
         </div>
-        <footer class="drawer-footer"><button class="secondary-button" @click="emit('close')">取消</button><button class="primary-button" :disabled="saving || !form.components.length || !membershipOptions.some(option => option.usable)" @click="emit('save')">{{ saving ? '保存中…' : form.sourcePlanId ? '保存修改' : '创建方案' }}</button></footer>
+        <footer class="drawer-footer"><button class="secondary-button" @click="emit('close')">取消</button><button class="primary-button" :disabled="saving || !form.components.length || (!likeAdmin && !membershipOptions.some(option => option.usable))" @click="emit('save')">{{ saving ? '保存中…' : form.sourcePlanId ? '保存修改' : '创建方案' }}</button></footer>
       </aside>
     </div>
   </Teleport>

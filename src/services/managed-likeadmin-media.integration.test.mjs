@@ -15,7 +15,7 @@ import { ManagedLikeAdminMedia } from './managed-likeadmin-media.mjs'
 import { ModelCapabilityService } from './model-capability-service.mjs'
 import { PricingPlanService } from './pricing-plans.mjs'
 import { PricingPlanRepository } from '../repositories/pricing-plans.mjs'
-import { seedBuiltinLikeAdmin } from './builtin-model-seeding.mjs'
+import { seedBuiltinLikeAdmin, seedBuiltinLikeAdminPricing } from './builtin-model-seeding.mjs'
 import { likeAdminProviderId, legacyLikeAdminKeyScope } from './likeadmin-models.mjs'
 import { migrateLikeAdminConfiguration } from './likeadmin-config-migration.mjs'
 import { saveModelProviderKey } from './model-provider-keys.mjs'
@@ -146,6 +146,7 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     ])
     await migrateLikeAdminConfiguration(pool, vault)
     await migrateLikeAdminConfiguration(pool, vault)
+    await seedBuiltinLikeAdminPricing(pool, org.id)
     const [[migrated]] = await pool.query('SELECT api_key,id,secret_ciphertext,provider_model_id FROM ai_model_provider_keys WHERE provider_id=?', [provider.id])
     assert.equal(migrated.api_key, '')
     assert.equal(migrated.provider_model_id, '')
@@ -304,6 +305,49 @@ test('built-in LikeAdmin, real MySQL credits, HTTP media, tenant isolation and t
     await updateProvider(official,45_000)
     await saveKey({id:migrated.id,key:syntheticKey,confirmKeyReplacement:true})
     assert.deepEqual((await data(await client(''))).voices,[voice])
+
+    const speechCapability = capabilities.find(item => item.protocolAdapter === 'likeadmin.tts')
+    const meteredPlan = await pricing.save({
+      capabilityId:speechCapability.id, taskType:'speech_synthesis', status:'enabled',
+      components:[{meter:'billable_characters',phase:'request',costAmount:0.5,salePriceCny:0.6}],
+    }, org.id, 'op')
+    assert.equal(meteredPlan.components[0].builtinUnitPriceCny,0.01)
+    assert.equal((await data(await client('?avatarPricing=duration-v2'))).prices.speech,30)
+    const meteredId = randomUUID()
+    assert.equal((await speech(voice.id,meteredId,'alice',2)).status,409)
+    assert.equal((await speech(voice.id,meteredId,'alice',30)).status,200)
+    assert.equal((await speech(voice.id,meteredId,'alice',30)).status,200)
+    assert.equal(await balance(),77.88)
+    assert.deepEqual(synthesizedVoices,['upstream-voice-1','upstream-voice-2','upstream-voice-1'])
+    const [meteredRows] = await pool.query('SELECT sale_cny,vendor_cost FROM ai_credit_ledger WHERE request_id=?', [meteredId])
+    assert.equal(meteredRows.length,1)
+    assert.equal(Number(meteredRows[0].sale_cny),0.0012)
+    assert.equal(meteredRows[0].vendor_cost.cny,0.001)
+    assert.equal(meteredRows[0].vendor_cost.lines[0].quantity,2)
+
+    const downstreamOrg = 'downstream-fixture'
+    await pool.query("INSERT INTO ai_organizations (id,name,root_organization_id,runtime_owner_organization_id,external_id) VALUES (?,'Agent fixture',?,?,?)",
+      [downstreamOrg,downstreamOrg,downstreamOrg,downstreamOrg])
+    await seedBuiltinLikeAdmin(pool, downstreamOrg)
+    await Promise.all([seedBuiltinLikeAdminPricing(pool, downstreamOrg),seedBuiltinLikeAdminPricing(pool, downstreamOrg)])
+    const seeded = await pricingRepository.list({ organizationId:downstreamOrg })
+    assert.equal(seeded.length,3)
+    assert(seeded.every(plan => plan.isProtected && plan.status === 'enabled' && plan.components.length === 1))
+    assert.deepEqual(Object.fromEntries(seeded.map(plan => {
+      const { meter, unitSize, costAmount, salePriceCny, salePoints } = plan.components[0]
+      return [plan.modelId,[meter,unitSize,costAmount,salePriceCny,salePoints]]
+    })), {
+      'likeadmin.clone_voice':['request',1,2,2.4,240],
+      'likeadmin.tts':['billable_characters',1000,0.5,0.6,60],
+      'likeadmin.image_human':['audio_seconds',1,0.02,0.024,2.4],
+    })
+    const seededSpeech = seeded.find(plan => plan.modelId === 'likeadmin.tts')
+    assert.equal(await pricingRepository.find(seededSpeech.id, org.id),null)
+    assert.equal((await pricingRepository.setStatus(seededSpeech.id,'disabled',downstreamOrg)).status,'disabled')
+    await assert.rejects(pricingRepository.delete(seededSpeech.id,downstreamOrg),/不允许删除/)
+    await seedBuiltinLikeAdminPricing(pool, downstreamOrg)
+    assert.equal((await pricingRepository.find(seededSpeech.id,downstreamOrg)).status,'disabled')
+    assert.equal((await pricingRepository.setStatus(seededSpeech.id,'enabled',downstreamOrg)).status,'enabled')
   } finally {
     if(server) await new Promise(resolve=>server.close(resolve))
     await pool?.end()

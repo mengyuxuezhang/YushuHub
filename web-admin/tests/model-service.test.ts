@@ -6,11 +6,13 @@ import * as modelServiceApi from '@/api/model-service'
 import { modelSearchValues, useModelServicePage, type ModelSection } from '@/composables/models/useModelServicePage'
 import ModelKeyTable from '@/components/models/ModelKeyTable.vue'
 import PricingPlanDrawer from '@/components/models/PricingPlanDrawer.vue'
+import PricingPlanTable from '@/components/models/PricingPlanTable.vue'
 import { defaultKeyProviderId, filterKeyPoolRows, groupModelKeysByProvider } from '@/utils/key-pool'
 import { defaultModelProviderId, groupProviderModelsByProvider } from '@/utils/provider-models'
 import { createPinia, setActivePinia } from 'pinia'
 import { useFeedbackStore } from '@/stores/feedback'
 import type { ModelProvider, ModelProviderKey, ProviderModel } from '@/types/model-service'
+import type { PricingPlan } from '@/types/pricing-center'
 
 const ok = (data: unknown) => Promise.resolve(new Response(JSON.stringify({ success: true, data }), { status: 200, headers: { 'content-type': 'application/json' } }))
 
@@ -219,23 +221,34 @@ describe('model V2 editor layout', () => {
   })
 
   it('shows system pricing as editable but not deletable', () => {
+    const plan: PricingPlan = {
+      id: 'builtin', providerId: 'likeadmin', providerName: 'LikeAdmin', providerModelId: 'avatar',
+      modelId: 'likeadmin.image_human', displayName: 'LikeAdmin 数字人生成', capabilityId: 'cap',
+      taskType: 'video_generation', version: 1, status: 'disabled', consumptionMultiplier: 0,
+      isProtected: true, components: [],
+    }
+    const host = document.createElement('div')
+    const onToggle = vi.fn()
+    const app = createApp({ render: () => h(PricingPlanTable, { plans: [plan], loading: false, filteredByProvider: false, onToggle }) })
+    app.mount(host)
+    try {
+      expect(host.textContent).toContain('系统内置 · 可编辑不可删除')
+      expect(host.textContent).toContain('编辑报价')
+      expect(host.textContent).toContain('0.00×')
+      expect(host.querySelector('[title="永久删除"]')).toBeNull()
+      Array.from(host.querySelectorAll('button')).find(button => button.textContent?.trim() === '启用')?.click()
+      expect(onToggle).toHaveBeenCalledWith(plan)
+    } finally { app.unmount() }
     const pricingView = readFileSync(resolve(process.cwd(), 'src/views/models/PricingCenterView.vue'), 'utf8')
-    expect(pricingView).toContain('function protectedPlan(plan: PricingPlan) { return plan.isProtected }')
-    expect(pricingView).toContain('系统内置 · 可编辑不可删除')
-    expect(pricingView).toContain('<Pencil :size="14" />编辑报价')
     expect(pricingView).toContain('sourcePlanId: form.sourcePlanId || undefined')
-    expect(pricingView).toContain('v-if="!protectedPlan(plan)"')
     const drawer = readFileSync(resolve(process.cwd(), 'src/components/models/PricingPlanDrawer.vue'), 'utf8')
     expect(drawer).toContain("form.sourcePlanId ? '保存修改' : '创建方案'")
     expect(drawer).not.toContain('保存新版本')
   })
 
   it('keeps user consumption multipliers at two decimal places', () => {
-    const pricingView = readFileSync(resolve(process.cwd(), 'src/views/models/PricingCenterView.vue'), 'utf8')
     const pricingDrawer = readFileSync(resolve(process.cwd(), 'src/components/models/PricingPlanDrawer.vue'), 'utf8')
     const legacyDrawer = readFileSync(resolve(process.cwd(), 'src/components/models/ModelServiceDrawer.vue'), 'utf8')
-    expect(pricingView).toContain('formatConsumptionMultiplier(plan.consumptionMultiplier)')
-    expect(pricingView).toContain('number >= 0 ? number : 1')
     for (const source of [pricingDrawer, legacyDrawer]) {
       expect(source).toContain('min="0"')
       expect(source).toContain('step="0.01"')

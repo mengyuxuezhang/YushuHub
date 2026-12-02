@@ -33,11 +33,11 @@ test('LikeAdmin avatar plans bill fractional input seconds and retain an explici
   const plan = item => normalizePricingPlan({ taskType, components: applyManagedPricingDefaults([item], taskType) })
   assert.equal(plan(perSecond).components[0].unitSize, 1)
   assert.equal(applyManagedPricingDefaults([perSecond], 'speech_synthesis')[0].unitSize, 60)
-  assert.doesNotThrow(() => assertLikeAdminPlan(plan(perSecond)))
-  assert.throws(() => assertLikeAdminPlan(plan({ ...perSecond, rounding: 'ceil' })), /驱动音频秒数/)
+  assert.doesNotThrow(() => assertLikeAdminPlan(plan(perSecond), 'avatar'))
+  assert.throws(() => assertLikeAdminPlan(plan({ ...perSecond, rounding: 'ceil' }), 'avatar'), /驱动音频秒数/)
   const legacy = plan({ meter: 'request', phase: 'request' })
-  assert.throws(() => assertLikeAdminPlan(legacy), /驱动音频秒数/)
-  assert.doesNotThrow(() => assertLikeAdminPlan(legacy, { allowLegacyAvatar: true }))
+  assert.throws(() => assertLikeAdminPlan(legacy, 'avatar'), /驱动音频秒数/)
+  assert.doesNotThrow(() => assertLikeAdminPlan(legacy, 'avatar', { allowLegacyAvatar: true }))
 })
 
 function membershipCards() {

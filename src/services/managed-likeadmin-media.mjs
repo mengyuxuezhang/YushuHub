@@ -5,7 +5,7 @@ import { createLikeAdminMediaProvider } from './likeadmin-media.mjs'
 import { fetchLikeAdminHttps } from './likeadmin-https.mjs'
 import { BufferSource, Input, MP3, WAVE } from 'mediabunny'
 import { mediaFailure } from '../repositories/likeadmin-media.mjs'
-import { legacyLikeAdminKeyScope, LIKEADMIN_AVATAR_AUDIO_SECONDS, LIKEADMIN_MODELS, LIKEADMIN_ORIGIN } from './likeadmin-models.mjs'
+import { legacyLikeAdminKeyScope, LIKEADMIN_AVATAR_AUDIO_SECONDS, LIKEADMIN_MODELS, LIKEADMIN_ORIGIN, LIKEADMIN_SPEECH_MAX_CHARACTERS } from './likeadmin-models.mjs'
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const maxSpeech = 20 * 1024 * 1024
@@ -146,11 +146,13 @@ export class ManagedLikeAdminMedia {
 
   async speech(user,{ id, voiceId, text, speed, confirmedPoints }) {
     requireId(id)
-    if (typeof text !== 'string' || !text.trim() || [...text].length > 500 || !Number.isFinite(speed) || speed < 0.5 || speed > 2 ||
+    const speechCharacters = typeof text === 'string' ? [...text].length : 0
+    if (!speechCharacters || !text.trim() || speechCharacters > LIKEADMIN_SPEECH_MAX_CHARACTERS || !Number.isFinite(speed) || speed < 0.5 || speed > 2 ||
       (confirmedPoints !== undefined && !quote(confirmedPoints))) throw mediaFailure('LIKEADMIN_INPUT_INVALID',400)
     const voice = voiceId === 'likeadmin-default' ? null : await this.repository.voice(user,requireId(voiceId))
     if (!voice && voiceId !== 'likeadmin-default') throw mediaFailure('LIKEADMIN_VOICE_NOT_FOUND',404)
-    const input = { id, kind:'speech',confirmedPoints,voiceOrigin:voice && (voice.upstream_origin || LIKEADMIN_ORIGIN),fingerprint:hash(JSON.stringify([voiceId,text,speed])) }
+    const input = { id, kind:'speech',confirmedPoints,speechCharacters,
+      voiceOrigin:voice && (voice.upstream_origin || LIKEADMIN_ORIGIN),fingerprint:hash(JSON.stringify([voiceId,text,speed])) }
     const row = await this.run(user,input,async (task,provider) => {
       const { audioUrl } = await provider.synthesize({ text,voiceId:voice?.upstream_id,speed })
       return this.afterEffect(async () => {

@@ -14,6 +14,7 @@ export interface PricingComponent {
   costCurrency: string
   salePoints: number
   pricingCardId?: string
+  builtinUnitPriceCny?: number | null
   salePriceCny?: number
   membershipSnapshot?: MembershipPricingSnapshot | null
   status: 'enabled' | 'disabled'
