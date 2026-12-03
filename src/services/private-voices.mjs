@@ -9,7 +9,7 @@ import { publicVoiceSpeech } from './minimax-speech-timing.mjs'
 const failure = (code, message, statusCode = 409) => Object.assign(new Error(message), { code, statusCode })
 const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex')
 const publicVoice = row => ({ id: row.id, modelId: row.provider_model_id, name: row.display_name, category: 'private', status: row.status, expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null })
-const publicSystemVoice = row => ({ id: row.id, modelId: row.provider_model_id, name: row.display_name, description: row.description || '', category: 'system', status: row.status })
+const publicSystemVoice = row => ({ id: row.id, modelId: row.provider_model_id, sourceVoiceId: row.provider_voice_id, name: row.display_name, description: row.description || '', category: 'system', status: row.status })
 const systemVoiceId = (accountId, modelId, providerVoiceId) => `sys-${createHash('sha256').update(`${accountId}:${modelId}:${providerVoiceId}`).digest('hex').slice(0, 40)}`
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(value)
 export const publicVoiceOperation = row => ({ id: row.id, voiceId: row.voice_id, operation: row.operation_type, status: row.status, reservedPoints: Number(row.points_reserved), settledPoints: Number(row.points_settled), errorCode: row.error_code || '', ...publicVoiceSpeech(row) })

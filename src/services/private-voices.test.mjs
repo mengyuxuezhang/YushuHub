@@ -13,6 +13,23 @@ function fixture({category='system',account='account-one',provider='provider-one
  return {service,calls};
 }
 const input={modelId:'model-one',voiceId:'voice-one',text:'Hello',speed:1,idempotencyKey:'unique-request'};
+test('catalog exposes a common system voice identity across models and keeps private provider IDs internal', async () => {
+ const models = ['model-one', 'model-two'].map(id => ({ id }));
+ const systemRows = models.map((model, index) => ({ id: `catalog-${index}`, provider_model_id: model.id,
+  provider_voice_id: 'Chinese (Mandarin)_Radio_Host', display_name: '电台男主播', status: 'enabled' }));
+ const privateRows = [{ id: 'user-owned', provider_model_id: models[0].id, provider_voice_id: 'internal-clone-id', display_name: '私有音色', status: 'active' }];
+ const service = new PrivateVoiceService({
+  pool: { query: async sql => [sql.includes('ai_private_voices') ? privateRows : systemRows] },
+  contexts: { models: async () => models },
+ });
+ service.syncSystemVoices = async () => {};
+ const { voices } = await service.list({ id: 'user-one', organizationId: 'org-one' });
+ assert.deepEqual(voices.slice(0, 2).map(voice => [voice.id, voice.modelId, voice.sourceVoiceId]),
+  [['catalog-0', 'model-one', 'Chinese (Mandarin)_Radio_Host'], ['catalog-1', 'model-two', 'Chinese (Mandarin)_Radio_Host']]);
+ assert.equal(voices[2].id, 'user-owned');
+ assert.equal(voices[2].sourceVoiceId, undefined);
+ assert.equal(JSON.stringify(voices).includes('internal-clone-id'), false);
+});
 test('built-in voices synthesize using their bound account without a private provider field',async()=>{
  const {service,calls}=fixture();const result=await service.synthesize({id:'user-one'},input);
  assert.equal(result.status,'succeeded');assert.deepEqual(calls.find(c=>c[0]==='invoke')[1],{model:'speech-test',voiceId:'upstream-voice',text:'Hello',speed:1});
