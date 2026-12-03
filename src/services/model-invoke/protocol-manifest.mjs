@@ -63,6 +63,7 @@ export class ProtocolManifestRegistry {
 }
 
 export const BUILTIN_PROTOCOLS = Object.freeze([
+  normalizeProtocolDescriptor({ id: 'doubao.tts3', tasks: ['speech_synthesis'], executor: 'stream', endpoints: [{ taskType: 'speech_synthesis', field: 'submit', method: 'POST', template: '/api/v3/text-to-speech/{voice_id}/streaming' }] }),
   normalizeProtocolDescriptor({ id: 'openai.chat_text', tasks: ['chat'], executor: 'stream', endpoints: [{ taskType: 'chat', field: 'submit', method: 'POST', template: '/chat/completions' }] }),
   normalizeProtocolDescriptor({ id: 'openai.images', tasks: ['image_generation', 'image_edit'], endpoints: [
     { taskType: 'image_generation', field: 'submit', method: 'POST', template: '/images/generations' },

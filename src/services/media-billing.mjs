@@ -1,12 +1,14 @@
 import { usageEvent } from './compound-pricing.mjs'
 import { resolveResolutionTier } from './image-generation.mjs'
 
-// MiniMax bills each Han character as two, all other Unicode code points as one.
-export function miniMaxBillableCharacters(text = '') {
+// MiniMax and Doubao 3.0 bill each Han character as two Unicode characters.
+export function billableSpeechCharacters(text = '') {
   let count = 0
   for (const character of String(text)) count += /\p{Script=Han}/u.test(character) ? 2 : 1
   return count
 }
+
+export const miniMaxBillableCharacters = billableSpeechCharacters
 
 // Existing Desktop versions confirm a per-text-character estimate. Project a
 // conservative upper bound and refund unused reservation after actual metering.

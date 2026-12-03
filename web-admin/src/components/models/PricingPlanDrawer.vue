@@ -32,6 +32,8 @@ const emit = defineEmits<{
 }>()
 
 const likeAdmin = computed(() => props.selectedCapability?.protocolAdapter.startsWith('likeadmin.'))
+const doubao = computed(() => props.selectedCapability?.protocolAdapter === 'doubao.tts3')
+const managedSpeechPricing = computed(() => likeAdmin.value || doubao.value)
 const likeAdminSpeech = computed(() => props.selectedCapability?.protocolAdapter === 'likeadmin.tts')
 const imageTask = computed(() => props.selectedCapability?.taskType.startsWith('image_'))
 const imageMode = computed(() => imageBillingMode(props.form.components))
@@ -59,7 +61,7 @@ function membershipOption(item: PricingComponent) {
   return props.membershipOptions.find(option => option.id === item.pricingCardId)
 }
 function unitPriceOf(item: PricingComponent) {
-  if (likeAdmin.value && !item.pricingCardId) return item.builtinUnitPriceCny ?? 0.01
+  if (managedSpeechPricing.value && !item.pricingCardId) return item.builtinUnitPriceCny ?? 0.01
   return membershipOption(item)?.unitPriceCny ?? null
 }
 function calculatedPoints(item: PricingComponent) {
@@ -92,7 +94,7 @@ function optionLabel(option: MembershipPricingOption) {
             <div class="form-grid-v2 plan-grid">
               <label><span>模型任务能力</span><select v-model="form.capabilityId" :title="selectedCapability ? `${selectedCapability.displayName} · ${selectedCapability.taskType}` : ''" :disabled="Boolean(form.sourcePlanId)"><option v-for="item in capabilities" :key="item.id" :value="item.id">{{ item.displayName }} · {{ item.taskType }}</option></select></label>
               <label><span>发布状态</span><select v-model="form.status"><option value="enabled">立即启用</option><option value="draft">保存草稿</option><option v-if="form.sourcePlanId" value="disabled">保持停用</option></select></label>
-              <label v-if="!likeAdmin"><span>用户消费倍率</span><input v-model.number="form.consumptionMultiplier" type="number" min="0" step="0.01" /><small>可设为 0.00，保留两位小数；仅用于客户端价格感知，不重复参与积分结算。</small></label>
+              <label v-if="!managedSpeechPricing"><span>用户消费倍率</span><input v-model.number="form.consumptionMultiplier" type="number" min="0" step="0.01" /><small>可设为 0.00，保留两位小数；仅用于客户端价格感知，不重复参与积分结算。</small></label>
             </div>
           </section>
           <section v-if="imageTask" class="form-section">
@@ -104,27 +106,28 @@ function optionLabel(option: MembershipPricingOption) {
             <p role="status">{{ preview }}</p>
           </section>
           <section class="form-section component-editor">
-            <div class="section-heading"><span>2</span><div><h3>{{ imageTask ? '成本与售价' : '计费组件' }}</h3><p>计费单位由系统自动设置，成本统一使用人民币。</p></div><button v-if="!imageTask && !likeAdmin" class="secondary-button compact" @click="emit('addComponent')"><Plus :size="15" />添加</button></div>
+            <div class="section-heading"><span>2</span><div><h3>{{ imageTask ? '成本与售价' : '计费组件' }}</h3><p>计费单位由系统自动设置，成本统一使用人民币。</p></div><button v-if="!imageTask && !managedSpeechPricing" class="secondary-button compact" @click="emit('addComponent')"><Plus :size="15" />添加</button></div>
             <article v-for="(item,index) in form.components" :key="index" class="component-card">
-              <div class="component-title"><strong>{{ imageTask ? imageItemLabel(item) : meterLabels[item.meter] }}</strong><span>{{ unitLabel(item) }}</span><button v-if="!imageTask && !likeAdmin" class="text-button danger" @click="emit('removeComponent', index)">移除</button></div>
+              <div class="component-title"><strong>{{ imageTask ? imageItemLabel(item) : meterLabels[item.meter] }}</strong><span>{{ unitLabel(item) }}</span><button v-if="!imageTask && !managedSpeechPricing" class="text-button danger" @click="emit('removeComponent', index)">移除</button></div>
               <div class="form-grid-v2 component-grid">
-                <label v-if="!imageTask && (!likeAdmin || likeAdminSpeech)"><span>计量项</span><select v-model="item.meter" @change="emit('resetMeter', item)"><option v-for="key in meterOptions" :key="key" :value="key">{{ meterLabels[key] }}</option></select></label>
-                <label v-if="!imageTask && !likeAdmin"><span>扣费阶段</span><select v-model="item.phase"><option value="request">请求</option><option value="preview">试听</option><option value="activation">首次启用</option><option value="usage">实际用量</option></select></label>
+                <label v-if="!imageTask && (!managedSpeechPricing || likeAdminSpeech)"><span>计量项</span><select v-model="item.meter" @change="emit('resetMeter', item)"><option v-for="key in meterOptions" :key="key" :value="key">{{ meterLabels[key] }}</option></select></label>
+                <label v-if="!imageTask && !managedSpeechPricing"><span>扣费阶段</span><select v-model="item.phase"><option value="request">请求</option><option value="preview">试听</option><option value="activation">首次启用</option><option value="usage">实际用量</option></select></label>
                 <label v-if="!imageTask && item.meter==='image'"><span>图片规格</span><select v-model="item.dimensions.resolution"><option value="1K">1K</option><option value="1.5K">1.5K</option><option value="2K">2K</option></select></label>
-                <label v-if="!imageTask"><span>积分换算</span><select v-model="item.pricingCardId"><option value="">{{ likeAdmin ? '系统默认 · 1 元 = 100 积分' : '请选择套餐' }}</option><option v-for="option in membershipOptions" :key="option.id" :value="option.id" :disabled="!option.usable">{{ optionLabel(option) }}</option><option v-if="item.pricingCardId && !membershipOption(item)" :value="item.pricingCardId" disabled>当前套餐不可用</option></select><small v-if="!likeAdmin && !membershipOptions.some(option => option.usable)">请先在会员卡中设置价格与赠送积分。</small></label>
+                <label v-if="!imageTask"><span>积分换算</span><select v-model="item.pricingCardId"><option value="">{{ managedSpeechPricing ? '系统默认 · 1 元 = 100 积分' : '请选择套餐' }}</option><option v-for="option in membershipOptions" :key="option.id" :value="option.id" :disabled="!option.usable">{{ optionLabel(option) }}</option><option v-if="item.pricingCardId && !membershipOption(item)" :value="item.pricingCardId" disabled>当前套餐不可用</option></select><small v-if="!managedSpeechPricing && !membershipOptions.some(option => option.usable)">请先在会员卡中设置价格与赠送积分。</small></label>
                 <label><span>厂商成本（{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '元/秒' : '人民币' }}）</span><input v-model.number="item.costAmount" type="number" min="0" step="0.000001" /></label>
                 <label><span>销售价格（{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '元/秒' : '人民币' }}）</span><input v-model.number="item.salePriceCny" type="number" min="0" step="0.000001" /><small>{{ item.meter === 'audio_seconds' && item.unitSize === 1 ? '按实际驱动音频时长计费。' : `计费单位为${unitLabel(item)}。` }}</small></label>
                 <label><span>积分（自动计算）</span><output class="points-output">{{ calculatedPoints(item) }}</output><small v-if="unitPriceOf(item) !== null">积分 = 销售价格 ÷ {{ formatUnitPriceCny(unitPriceOf(item)) }}</small><small v-else>选择有效套餐后自动计算。</small></label>
               </div>
 
+              <div v-if="doubao" class="component-foot">按实际计费字符数结算，一个汉字计两个计费字符。</div>
               <div v-if="likeAdminSpeech && item.meter === 'billable_characters'" class="component-foot">LikeAdmin 同步语音合成单次最多 500 字符，按实际文本字符数结算。</div>
               <div v-else-if="item.meter === 'billable_characters'" class="component-foot">MiniMax：汉字计 2 个字符，其他字符计 1 个；按比例收费，不足千字不取整。试听按上限确认额度，实际少用退回。</div>
               <div v-if="snapshotChanged(item)" class="component-foot component-warning">会员卡单价已变更或原套餐不可用，保存将按当前所选套餐的单价重新计算积分。</div>
-              <div class="component-foot">{{ likeAdmin ? '桌面端按上方显示的积分单价扣费。' : '积分按所选会员卡套餐的积分单价自动计算，用于桌面端扣费。' }}</div>
+              <div class="component-foot">{{ managedSpeechPricing ? '桌面端按上方显示的积分单价扣费。' : '积分按所选会员卡套餐的积分单价自动计算，用于桌面端扣费。' }}</div>
             </article>
           </section>
         </div>
-        <footer class="drawer-footer"><button class="secondary-button" @click="emit('close')">取消</button><button class="primary-button" :disabled="saving || !form.components.length || (!likeAdmin && !membershipOptions.some(option => option.usable))" @click="emit('save')">{{ saving ? '保存中…' : form.sourcePlanId ? '保存修改' : '创建方案' }}</button></footer>
+        <footer class="drawer-footer"><button class="secondary-button" @click="emit('close')">取消</button><button class="primary-button" :disabled="saving || !form.components.length || (!managedSpeechPricing && !membershipOptions.some(option => option.usable))" @click="emit('save')">{{ saving ? '保存中…' : form.sourcePlanId ? '保存修改' : '创建方案' }}</button></footer>
       </aside>
     </div>
   </Teleport>

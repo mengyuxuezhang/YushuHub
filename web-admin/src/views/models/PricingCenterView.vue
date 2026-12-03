@@ -28,6 +28,7 @@ const loading = ref(false), saving = ref(false), error = ref(''), drawer = ref(f
 const form = reactive<{ sourcePlanId: string; capabilityId: string; status: PricingPlan['status']; consumptionMultiplier: number; components: PricingComponent[] }>({ sourcePlanId: '', capabilityId: '', status: 'enabled', consumptionMultiplier: 1, components: [] })
 const meta = computed(() => labels[props.group])
 const isLikeAdmin = (item?: ModelCapability) => Boolean(item?.isSystem && item.protocolAdapter.startsWith('likeadmin.'))
+const isDoubao = (item?: ModelCapability) => item?.protocolAdapter === 'doubao.tts3'
 const isLikeAdminAvatar = (item?: ModelCapability) => isLikeAdmin(item) && item?.protocolAdapter === 'likeadmin.image_human'
 const isLikeAdminSpeech = (item?: ModelCapability) => isLikeAdmin(item) && item?.protocolAdapter === 'likeadmin.tts'
 const availableCapabilities = computed(() => capabilities.value.filter(item => (props.group !== 'video' || isLikeAdmin(item)) && (props.group !== 'text' || provider.value === 'all' || item.providerId === provider.value) && !plans.value.some(plan => plan.capabilityId === item.id) && item.status === 'enabled' && (!meta.value.tasks.length || meta.value.tasks.includes(item.taskType))))
@@ -41,6 +42,7 @@ function component(meter: PricingMeter, phase: PricingComponent['phase'] = 'usag
 }
 function defaults(capability?: ModelCapability): PricingComponent[] {
   const task = capability?.taskType || ''
+  if (isDoubao(capability)) return [component('billable_characters', 'usage', 1000)]
   if (isLikeAdminAvatar(capability)) return [{ ...component('audio_seconds', 'request'), costAmount: 0.020, salePriceCny: 0.024 }]
   if (isLikeAdminSpeech(capability)) return [{ ...component('billable_characters', 'request', 1000), costAmount: 0.5, salePriceCny: 0.6 }]
   if (isLikeAdmin(capability)) return [component('request', 'request')]
@@ -91,7 +93,7 @@ function invalidComponent() {
   return form.components.find(item => {
     const option = membershipOptions.value.find(candidate => candidate.id === item.pricingCardId && candidate.usable)
     const salePrice = Number(item.salePriceCny)
-    const usesBuiltinRate = isLikeAdmin(selectedCapability.value) && !item.pricingCardId
+    const usesBuiltinRate = (isLikeAdmin(selectedCapability.value) || isDoubao(selectedCapability.value)) && !item.pricingCardId
     return (!option && !usesBuiltinRate) || !Number.isFinite(salePrice) || salePrice < 0
   })
 }

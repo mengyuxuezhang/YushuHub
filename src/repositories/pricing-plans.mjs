@@ -3,11 +3,12 @@ import { configuredImageSpecs } from '../services/image-model-specs.mjs'
 import { randomUUID } from 'node:crypto'
 import { isSystemManagedModelId, SYSTEM_MANAGED_MODEL_IDS } from '../services/image-generation.mjs'
 import { normalizeConsumptionMultiplier } from '../services/model-pricing.mjs'
+import { assertDoubaoPricingPlan, isDoubaoModelId } from '../services/doubao-models.mjs'
 import { assertLikeAdminPlan, isLikeAdminModelId } from '../services/likeadmin-models.mjs'
 
 const SYSTEM_MODEL_SQL = SYSTEM_MANAGED_MODEL_IDS.map(() => '?').join(',')
 const isProtectedPlan = row => row.sync_source === 'center' ||
-  isSystemManagedModelId(row.provider_model_id) || isLikeAdminModelId(row.provider_model_id)
+  isSystemManagedModelId(row.provider_model_id) || isLikeAdminModelId(row.provider_model_id) || isDoubaoModelId(row.provider_model_id)
 const systemScope = (organizationId, organizationColumn = 'p.organization_id', modelColumn = 'p.provider_model_id') => ({
   clause: `(${organizationColumn}=? OR ${modelColumn} IN (${SYSTEM_MODEL_SQL}))`,
   values: [organizationId, ...SYSTEM_MANAGED_MODEL_IDS],
@@ -110,6 +111,7 @@ export class PricingPlanRepository {
       const [[capability]] = await connection.query(`SELECT c.*,m.provider_id FROM ai_model_task_capabilities c
         JOIN ai_provider_models m ON m.id=c.provider_model_id WHERE c.id=? AND m.archived_at IS NULL AND ${scope.clause} FOR UPDATE`, [input.capabilityId, ...scope.values])
       if (!capability || capability.task_type !== normalized.taskType) throw Object.assign(new Error('模型能力不存在或任务类型不匹配'), { statusCode: 404 })
+      if (isDoubaoModelId(capability.provider_model_id)) assertDoubaoPricingPlan(normalized)
       if (isLikeAdminModelId(capability.provider_model_id)) assertLikeAdminPlan(normalized, capability.provider_model_id.split('-').at(-1))
       else if (normalized.taskType === 'video_generation') throw new Error('当前仅支持为 LikeAdmin 数字人配置视频计费')
       if (normalized.taskType.startsWith('image_') && normalized.status === 'enabled') {
@@ -162,6 +164,10 @@ export class PricingPlanRepository {
       if (status === 'enabled' && isLikeAdminModelId(row.provider_model_id)) {
         const [components] = await connection.query('SELECT * FROM ai_model_pricing_components WHERE plan_id=? ORDER BY sort_order,id', [id])
         assertLikeAdminPlan(planRow(row, components.map(componentRow)), row.provider_model_id.split('-').at(-1), { allowLegacyAvatar: true })
+      }
+      if (status === 'enabled' && isDoubaoModelId(row.provider_model_id)) {
+        const [components] = await connection.query('SELECT * FROM ai_model_pricing_components WHERE plan_id=? ORDER BY sort_order,id', [id])
+        assertDoubaoPricingPlan(planRow(row, components.map(componentRow)))
       }
       if (status === 'enabled' && row.task_type?.startsWith('image_')) {
         const [[capability]] = await connection.query('SELECT config_json FROM ai_model_task_capabilities WHERE id=? FOR UPDATE', [row.capability_id])

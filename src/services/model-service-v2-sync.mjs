@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { normalizePricingPlan } from './compound-pricing.mjs'
 import { normalizeTaskCapability } from './model-capabilities.mjs'
 import { validatePricingForTask } from './pricing-plans.mjs'
+import { isDoubaoModelId } from './doubao-models.mjs'
 import { isLikeAdminModelId } from './likeadmin-models.mjs'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -25,10 +26,10 @@ export class ModelServiceV2Sync {
 
   async exportPacket() {
     const [capabilities] = await this.pool.query(`SELECT id,provider_model_id,task_type,protocol_adapter,connection_role,endpoint_path,config_json,config_revision,status
-      FROM ai_model_task_capabilities WHERE provider_model_id NOT LIKE 'system-likeadmin-%'
+      FROM ai_model_task_capabilities WHERE provider_model_id NOT LIKE 'system-likeadmin-%' AND provider_model_id NOT LIKE 'system-doubao-%'
         AND provider_model_id IN (SELECT id FROM ai_provider_models WHERE archived_at IS NULL) ORDER BY provider_model_id,task_type`)
     const [plans] = await this.pool.query(`SELECT id,provider_model_id,capability_id,task_type,version,status,consumption_multiplier,effective_at FROM ai_model_pricing_plans
-      WHERE status IN ('enabled','draft') AND provider_model_id NOT LIKE 'system-likeadmin-%'
+      WHERE status IN ('enabled','draft') AND provider_model_id NOT LIKE 'system-likeadmin-%' AND provider_model_id NOT LIKE 'system-doubao-%'
         AND provider_model_id IN (SELECT id FROM ai_provider_models WHERE archived_at IS NULL) ORDER BY capability_id,version`)
     const [components] = plans.length ? await this.pool.query(`SELECT id,plan_id,meter_code,charge_phase,unit_size,minimum_units,rounding_mode,dimensions_json,
       cost_amount,cost_currency,sale_points,metadata_json,status,sort_order FROM ai_model_pricing_components WHERE plan_id IN (?) ORDER BY plan_id,sort_order,id`, [plans.map(item => item.id)]) : [[]]
@@ -49,9 +50,9 @@ export class ModelServiceV2Sync {
     if (!packet || Number(packet.schemaVersion) !== 2 || !Array.isArray(packet.capabilities) || !Array.isArray(packet.pricingPlans)) throw new Error('模型服务 V2 数据包无效')
     const expectedRevision = digest({ schemaVersion: 2, capabilities: packet.capabilities, pricingPlans: packet.pricingPlans })
     if (packet.revision && packet.revision !== expectedRevision) throw new Error('模型服务 V2 数据包校验失败')
-    const capabilities = packet.capabilities.filter(item => !isLikeAdminModelId(item.providerModelId)).map(item => ({ ...normalizeTaskCapability(item), ...item }))
+    const capabilities = packet.capabilities.filter(item => !isLikeAdminModelId(item.providerModelId) && !isDoubaoModelId(item.providerModelId)).map(item => ({ ...normalizeTaskCapability(item), ...item }))
     for (const item of capabilities) this.manifest.resolve(item.protocolAdapter, item.taskType)
-    const plans = currentPricingPlans(packet.pricingPlans.filter(item => !isLikeAdminModelId(item.providerModelId)))
+    const plans = currentPricingPlans(packet.pricingPlans.filter(item => !isLikeAdminModelId(item.providerModelId) && !isDoubaoModelId(item.providerModelId)))
       .map(item => ({ source: item, normalized: validatePricingForTask(normalizePricingPlan(item)) }))
     const connection = await this.pool.getConnection()
     try {

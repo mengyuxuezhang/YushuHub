@@ -84,6 +84,8 @@ import {
   calculateImageBillingPoints,
 } from '../../src/services/image-generation.mjs'
 import { seedBuiltinAudioModels, seedBuiltinLikeAdmin, seedBuiltinLikeAdminPricing } from '../../src/services/builtin-model-seeding.mjs'
+import { seedBuiltinDoubao } from '../../src/services/doubao-model-seeding.mjs'
+import { DOUBAO_ORIGIN, doubaoProviderId, isDoubaoModelId, isDoubaoProviderId } from '../../src/services/doubao-models.mjs'
 import { isLikeAdminModelId, isLikeAdminProviderId, likeAdminProviderId } from '../../src/services/likeadmin-models.mjs'
 import { migrateLikeAdminConfiguration } from '../../src/services/likeadmin-config-migration.mjs'
 import { registerRedeemCodeRoutes } from '../../src/routes/redeem-codes.mjs'
@@ -1210,7 +1212,7 @@ function normalizeModelProvider(row) {
     timeoutMs: Number(row.timeout_ms || 120000),
     sortOrder: Number(row.sort_order || 0),
     notes: row.notes || '',
-    keyMode: isLikeAdminProviderId(row.id) ? 'single_media' :
+    keyMode: isLikeAdminProviderId(row.id) || isDoubaoProviderId(row.id) ? 'single_media' :
       (Boolean(row.has_managed_voice) || row.id === SYSTEM_AUDIO_PROVIDER_ID ? 'single_voice' : 'pool'),
     isSystem: isSystemImageRecordId(row.id),
     organizationId: row.organization_id || '',
@@ -5160,19 +5162,22 @@ async function seedDefaultModelProviderData() {
   await seedBuiltinAudioModels(db())
 }
 
-async function ensureLikeAdminModels(organizationId) {
+async function ensureOrganizationMediaModels(organizationId) {
   if (organizationId && !await findModelProviderById(likeAdminProviderId(organizationId))) {
     await seedBuiltinLikeAdmin(db(), organizationId)
   }
+  if (organizationId && !await findModelProviderById(doubaoProviderId(organizationId))) {
+    await seedBuiltinDoubao(db(), organizationId)
+  }
 }
 
-async function ensureLikeAdminPricing(organizationId) {
-  await ensureLikeAdminModels(organizationId)
+async function ensureOrganizationMediaPricing(organizationId) {
+  await ensureOrganizationMediaModels(organizationId)
   await seedBuiltinLikeAdminPricing(db(), organizationId)
 }
 
 async function listModelProviders(actor = null, scope = null) {
-  await ensureLikeAdminModels(scope?.organizationId)
+  await ensureOrganizationMediaModels(scope?.organizationId)
   const rows = await queryModelProviders(db(), actor, scope)
   return rows.map((row) => ({
     ...normalizeModelProvider(row),
@@ -5214,6 +5219,10 @@ async function saveModelProvider(input = {}, scope = null) {
   if (isLikeAdminProviderId(existingId)) {
     await updateLikeAdminProvider(db(), organizationId, { id, name, baseUrl: inputUrl, status, timeoutMs, sortOrder, notes })
     return findModelProviderById(id)
+  }
+  const doubao = isDoubaoProviderId(existingId)
+  if (doubao && (existingId !== doubaoProviderId(organizationId) || normalizeHttpUrl(inputUrl) !== DOUBAO_ORIGIN || isDefault)) {
+    throw new Error('豆包语音 3.0 使用系统内置的火山引擎地址')
   }
   const baseUrl = normalizeHttpUrl(inputUrl)
   if (!baseUrl) throw new Error('请输入服务商接口地址')
@@ -5296,6 +5305,7 @@ async function saveProviderModel(input = {}, scope = null) {
   assertTextModelWrite(await getSupplierLicense(), input)
   const provider = await findModelProviderById(input.providerId || input.provider_id)
   if (!provider) throw new Error('服务商不存在')
+  if (isDoubaoProviderId(provider.id) || isDoubaoModelId(input.id)) throw new Error('豆包语音 3.0 模型目录由系统维护')
   if (isLikeAdminProviderId(provider.id) || isLikeAdminModelId(input.id)) throw new Error('LikeAdmin 模型目录由系统维护')
   assertModelServiceRecordInScope(provider, scope, '服务商')
   const modelId = String(input.modelId || input.model_id || '').trim()
@@ -5457,6 +5467,7 @@ async function findModelPricingRuleById(id) {
 
 async function saveModelPricingRule(input = {}, scope = null) {
   const providerModelId = String(input.providerModelId || input.provider_model_id || '').trim()
+  if (isDoubaoModelId(providerModelId)) throw new Error('请在统一计费中心为豆包语音 3.0 配置计费方案')
   if (isLikeAdminModelId(providerModelId)) throw new Error('请在统一计费中心为 LikeAdmin 配置计费方案')
   const [modelRows] = await db().query('SELECT * FROM ai_provider_models WHERE id = ? AND archived_at IS NULL LIMIT 1', [providerModelId])
   const model = normalizeProviderModel(modelRows[0])
@@ -5513,8 +5524,8 @@ async function enableModelPricingRule(id, scope = null) {
 async function exportModelServiceConfigForCenter() {
   return {
     schemaVersion: 2,
-    providers: (await listModelProviders()).filter(provider => !isLikeAdminProviderId(provider.id)).map(providerSyncPayload),
-    models: (await listProviderModels()).filter(model => !isLikeAdminProviderId(model.providerId)).map(modelSyncPayload),
+    providers: (await listModelProviders()).filter(provider => !isLikeAdminProviderId(provider.id) && !isDoubaoProviderId(provider.id)).map(providerSyncPayload),
+    models: (await listProviderModels()).filter(model => !isLikeAdminProviderId(model.providerId) && !isDoubaoProviderId(model.providerId)).map(modelSyncPayload),
     pricingRules: (await listModelPricingRules()).map(pricingSyncPayload),
     v2: await modelServiceV2Sync.exportPacket(),
   }
@@ -6978,10 +6989,10 @@ const likeAdminMedia = new ManagedLikeAdminMedia({ repository:new LikeAdminMedia
 registerDigitalHumanMediaRoutes(app, { mockDirectory: process.env.LIKEADMIN_MEDIA_MOCK_DIR, live:likeAdminMedia })
 const protocolManifest = new ProtocolManifestRegistry(BUILTIN_PROTOCOLS)
 const modelServiceV2Sync = new ModelServiceV2Sync(voicePool, protocolManifest)
-registerModelCapabilityRoutes(app, new ModelCapabilityService(voicePool, protocolManifest), ensureLikeAdminModels)
+registerModelCapabilityRoutes(app, new ModelCapabilityService(voicePool, protocolManifest), ensureOrganizationMediaModels)
 const membershipCardRepository = new MembershipCardRepository(voicePool)
 const pricingPlanService = new PricingPlanService(pricingPlanRepository, {
-  membershipCards: membershipCardRepository, ensureOrganizationPricing: ensureLikeAdminPricing,
+  membershipCards: membershipCardRepository, ensureOrganizationPricing: ensureOrganizationMediaPricing,
 })
 registerPricingCenterRoutes(app, pricingPlanService)
 const modelOperations = new ModelOperationRepository(voicePool)
@@ -6993,7 +7004,7 @@ const modelTasks = new ModelTaskService({
       m.model_id AS upstreamModel,p.id AS providerId,p.base_url AS baseUrl,p.timeout_ms AS timeoutMs
       FROM ai_model_task_capabilities c JOIN ai_provider_models m ON m.id=c.provider_model_id JOIN ai_model_providers p ON p.id=m.provider_id
       WHERE c.id=? AND c.organization_id=? AND c.status='enabled' AND m.archived_at IS NULL AND m.status='enabled' AND p.status='enabled' LIMIT 1`, [id, user.organizationId])
-    if (!rows[0] || isLikeAdminProviderId(rows[0].providerId)) throw Object.assign(new Error('模型任务能力不存在或未授权'), { statusCode: 404, code: 'MODEL_TASK_NOT_FOUND' })
+    if (!rows[0] || isLikeAdminProviderId(rows[0].providerId) || isDoubaoProviderId(rows[0].providerId)) throw Object.assign(new Error('模型任务能力不存在或未授权'), { statusCode: 404, code: 'MODEL_TASK_NOT_FOUND' })
     const allowed = await allowedProviderModelIdSetForUser(user.id)
     if (allowed && !allowed.has(rows[0].providerModelId)) throw Object.assign(new Error('当前账号无权使用此模型'), { statusCode: 403, code: 'MODEL_TASK_FORBIDDEN' })
     return rows[0]
@@ -7178,7 +7189,10 @@ await initLikeAdminMediaSchema(voicePool)
 const [likeAdminOrganizations] = await db().query("SELECT id FROM ai_organizations WHERE status='enabled'")
 for (const organization of likeAdminOrganizations) await seedBuiltinLikeAdmin(db(), organization.id)
 await migrateLikeAdminConfiguration(voicePool, voiceCredentialVault)
-for (const organization of likeAdminOrganizations) await seedBuiltinLikeAdminPricing(db(), organization.id)
+for (const organization of likeAdminOrganizations) {
+  await seedBuiltinLikeAdminPricing(db(), organization.id)
+  await seedBuiltinDoubao(db(), organization.id)
+}
 let pollingLikeAdmin = false
 setInterval(async () => {
   if (pollingLikeAdmin) return

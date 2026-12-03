@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { assertVoiceOwnership, voicePrice } from './model-capabilities.mjs'
 import { inspectVoiceAudio } from './voice-audio.mjs'
 import { quotePricing, usageEvent, voicePricingSummary } from './compound-pricing.mjs'
-import { miniMaxBillableCharacters, voicePreviewReservation } from './media-billing.mjs'
+import { billableSpeechCharacters, voicePreviewReservation } from './media-billing.mjs'
 import { publicVoiceSpeech } from './minimax-speech-timing.mjs'
 
 const failure = (code, message, statusCode = 409) => Object.assign(new Error(message), { code, statusCode })
@@ -31,17 +31,18 @@ export class PrivateVoiceService {
     const [[row]] = await this.pool.query("SELECT * FROM ai_private_voices WHERE id=? AND user_id=? AND organization_id=? AND status<>'deleted'", [id, user.id, user.organizationId])
     return assertVoiceOwnership(row, user)
   }
-  async list(user) {
-    const models = await this.contexts.models(user)
+  async list(user, provider = 'minimax') {
+    const doubao = provider === 'doubao'
+    const models = await this.contexts.models(user, provider)
     const warnings = []
     for (const model of models) {
       try { await this.syncSystemVoices(user, model.id) }
-      catch { warnings.push({ modelId: model.id, code: 'VOICE_CATALOG_UNAVAILABLE', message: '内置音色暂未刷新，已有私有音色仍可管理' }) }
+      catch { warnings.push({ modelId: model.id, code: 'VOICE_CATALOG_UNAVAILABLE', message: doubao ? '豆包语音 3.0 音色暂未刷新' : '内置音色暂未刷新，已有私有音色仍可管理' }) }
     }
     const modelIds = models.map(model => model.id)
-    const [privateRows] = await this.pool.query("SELECT * FROM ai_private_voices WHERE user_id=? AND organization_id=? AND status<>'deleted' ORDER BY created_at DESC LIMIT 100", [user.id, user.organizationId])
+    const [privateRows] = doubao ? [[]] : await this.pool.query("SELECT * FROM ai_private_voices WHERE user_id=? AND organization_id=? AND status<>'deleted' ORDER BY created_at DESC LIMIT 100", [user.id, user.organizationId])
     const [systemRows] = modelIds.length ? await this.pool.query("SELECT * FROM ai_system_voices WHERE organization_id=? AND provider_model_id IN (?) AND status='enabled' ORDER BY display_name LIMIT 1000", [user.organizationId, modelIds]) : [[]]
-    return { models, voices: [...systemRows.map(publicSystemVoice), ...privateRows.map(publicVoice)], warnings }
+    return { ...(doubao ? { provider } : {}), models, voices: [...systemRows.map(publicSystemVoice), ...privateRows.map(publicVoice)], warnings }
   }
   async syncSystemVoices(user, modelId) {
     const [[cached]] = await this.pool.query("SELECT MAX(updated_at) AS refreshed_at FROM ai_system_voices WHERE organization_id=? AND provider_model_id=?", [user.organizationId, modelId])
@@ -72,7 +73,8 @@ export class PrivateVoiceService {
     if (!validId(input.idempotencyKey) || !validId(input.modelId) || input.consent !== true || typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120 || typeof input.text !== 'string' || !input.text.trim() || [...input.text].length > 1000) throw failure('VOICE_INPUT_INVALID', '请填写音色名称、试听文字并确认录音授权', 400)
     input = { ...input, text: input.text.trim() }
     const context = await this.contexts.resolve(user, input.modelId)
-    const characters = miniMaxBillableCharacters(input.text)
+    if (typeof context.adapter.clone !== 'function') throw failure('VOICE_INPUT_INVALID', '所选供应商不支持克隆音色', 400)
+    const characters = billableSpeechCharacters(input.text)
     const {points,vendorCost,saleCny} = voiceQuote(context, 'clone', characters)
     const previewRate = context.pricingPlan ? voicePricingSummary(context.pricingPlan).preview : null
     const maximumPoints = previewRate == null ? points : voicePreviewReservation(input.text, previewRate)
@@ -163,7 +165,7 @@ export class PrivateVoiceService {
     // System voices bind to a model and upstream account, without a provider_id column.
     // resolve() verifies that the bound account belongs to the selected model's provider.
     if (context.accountId !== voice.upstream_account_id || (selected.category === 'private' && context.providerId !== voice.provider_id)) throw failure('VOICE_ACCOUNT_MISMATCH', '音色不属于所选模型的服务商')
-    const {points} = voiceQuote(context, 'synthesize', miniMaxBillableCharacters(input.text))
+    const {points} = voiceQuote(context, 'synthesize', billableSpeechCharacters(input.text))
     const reserved = await this.operations.reserve(user, { operation: 'synthesize', idempotencyKey: input.idempotencyKey, voiceId: voice.id, voiceCategory: selected.category, points,
       fingerprint: fingerprint({ voiceId: voice.id, modelId: input.modelId, text: input.text, speed: input.speed ?? 1, ...(input.includeTimings ? { includeTimings: true } : {}), ...(input.timingGranularity === 'word' ? { timingGranularity: 'word' } : {}) }) })
     const op = reserved.operation

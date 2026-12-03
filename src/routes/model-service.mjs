@@ -1,5 +1,6 @@
 import { assertProviderWrite, assertTextModelWrite, OKPA_TEXT_PROVIDER_ID, isFixedText } from '../services/authorization/fixed-provider.mjs'
 import { deleteProviderModel } from '../services/provider-model-deletion.mjs'
+import { isDoubaoProviderId } from '../services/doubao-models.mjs'
 import { isLikeAdminProviderId } from '../services/likeadmin-models.mjs'
 import {
   requireAuth,
@@ -71,7 +72,7 @@ export function registerModelServiceRoutes(app, deps) {
       await assertProviderWrite(db(), license, { id: req.params.id }, scopeOf(req).organizationId)
       const provider = await findModelProviderById(req.params.id)
       if (!provider) throw new Error('服务商不存在')
-      if (!isLikeAdminProviderId(provider.id)) assertNotSystemImageRecord(provider.id, '该服务商')
+      if (!isLikeAdminProviderId(provider.id) && !isDoubaoProviderId(provider.id)) assertNotSystemImageRecord(provider.id, '该服务商')
       assertModelServiceRecordInScope(provider, scopeOf(req), '服务商')
       await db().query('UPDATE ai_model_providers SET status = "disabled", is_default = 0 WHERE id = ?', [provider.id])
       res.json({ success: true, data: await findModelProviderById(provider.id) })

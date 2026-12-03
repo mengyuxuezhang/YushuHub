@@ -22,7 +22,11 @@ export function registerVoiceServiceRoutes(app, service) {
     try { res.json({ success: true, data: await handler({ ...req.clientUser, ledgerClientSource: requestLedgerSource(req.headers) }, req) }) }
     catch (error) { sendFailure(res, error) }
   }
-  app.get('/api/client/voices', requireClientAuth, wrap(user => service.list(user)))
+  app.get('/api/client/voices', requireClientAuth, wrap((user, req) => {
+    const provider = req.query.provider ?? 'minimax'
+    if (provider !== 'minimax' && provider !== 'doubao') throw Object.assign(new Error('配音供应商无效'), { code: 'VOICE_INPUT_INVALID' })
+    return service.list(user, provider)
+  }))
   app.post('/api/client/voices/train', requireClientAuth, (req, res, next) => upload.single('audio')(req, res, error => {
     if (error) return res.status(400).json({ success: false, code: 'VOICE_AUDIO_INVALID', error: '录音文件不超过 20 MB，且只能上传一个文件' })
     next()

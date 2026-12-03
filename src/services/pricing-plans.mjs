@@ -1,5 +1,6 @@
 import { imageBillingMode } from './image-task-billing.mjs'
 import { normalizePricingPlan, pricingSnapshot, quotePricing } from './compound-pricing.mjs'
+import { isDoubaoModelId } from './doubao-models.mjs'
 import { isLikeAdminModelId, LIKEADMIN_DEFAULT_UNIT_PRICE_CNY } from './likeadmin-models.mjs'
 import { membershipPricingMetadata, salePointsFromCny } from './membership-packages.mjs'
 
@@ -84,12 +85,13 @@ export class PricingPlanService {
 
   async save(input = {}, organizationId = '', actorId = '') {
     if (!input.capabilityId) throw new Error('请选择模型任务能力')
-    const likeAdmin = isLikeAdminModelId(String(input.capabilityId).replace(/-cap$/, ''))
+    const builtinModelId = String(input.capabilityId).replace(/-cap$/, '')
+    const likeAdmin = isLikeAdminModelId(builtinModelId)
     if (['embedding', 'rerank'].includes(input.taskType) ||
       (input.taskType === 'video_generation' && !likeAdmin)) {
       throw new Error('该模型类型的计费功能正在开发中，暂不支持配置')
     }
-    const components = await this.resolveMembershipPricing(Array.isArray(input.components) ? input.components : [], actorId, likeAdmin)
+    const components = await this.resolveMembershipPricing(Array.isArray(input.components) ? input.components : [], actorId, likeAdmin || isDoubaoModelId(builtinModelId))
     const enrichedInput = { ...input, components }
     const normalized = normalizePricingPlan({ taskType: input.taskType, version: 1, status: input.status,
       consumptionMultiplier: input.consumptionMultiplier, components: applyManagedPricingDefaults(components, input.taskType) })
@@ -98,13 +100,13 @@ export class PricingPlanService {
     return this.repository.save(enrichedInput, normalized, organizationId)
   }
 
-  async resolveMembershipPricing(components = [], actorId = '', likeAdmin = false) {
+  async resolveMembershipPricing(components = [], actorId = '', allowBuiltinPointsRate = false) {
     if (!components.length) return components
     if (!this.membershipCards) throw new Error('会员卡套餐服务不可用，请检查服务配置')
     if (!actorId) throw new Error('无法识别当前操作者，请重新登录')
     return Promise.all(components.map(async (item) => {
       const cardId = String(item?.pricingCardId ?? item?.metadata?.pricingCardId ?? '').trim()
-      if (!cardId && likeAdmin) {
+      if (!cardId && allowBuiltinPointsRate) {
         const salePriceCny = Number(item.salePriceCny ?? item.metadata?.salePriceCny)
         if (!Number.isFinite(salePriceCny) || salePriceCny < 0) throw new Error('请填写有效的销售价格')
         return {
