@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,7 +18,7 @@ import { VoiceArtifactStore } from './voice-artifacts.mjs'
 import { VoiceModelContext } from './voice-model-context.mjs'
 import { saveModelProviderKey } from './model-provider-keys.mjs'
 import { seedBuiltinDoubao } from './doubao-model-seeding.mjs'
-import { DOUBAO_MODEL, DOUBAO_ORIGIN, doubaoProviderId } from './doubao-models.mjs'
+import { DOUBAO_MODEL, DOUBAO_ORIGIN, doubaoAccountId, doubaoProviderId } from './doubao-models.mjs'
 import { DoubaoTts3Adapter } from './doubao-tts3.mjs'
 
 const monkey = 'multi_male_sunwukong_v3_uranus_bigtts'
@@ -58,12 +58,38 @@ test('Doubao sends one 3.0 request and returns matching MP3 and both timestamp g
     },
   })
   const catalog = await adapter.systemVoices()
+  assert.equal(catalog.length, 69)
+  assert.equal(new Set(catalog.map(item => item.voiceId)).size, 69)
   assert.equal(catalog.find(item => item.voiceId === monkey).name, '猴哥 3.0')
+  assert.ok(catalog.find(item => item.name === 'Rory 3.0').voiceId.includes('motivational-coach'))
+  assert.match(catalog.find(item => item.name === 'TVB女声 3.0').description, /豆包同款.*|剪映同款.*/)
+  assert.match(catalog.find(item => item.name === 'Jamie 3.0').description, /通用场景.*教学场景/)
   const result = await adapter.invoke({ apiKey: 'fixture-test-key', baseUrl: 'https://example.invalid' }, request)
   assert.equal(calls, 1)
   assert.equal(result.characters, 5)
   assert.equal(result.timingStatus, 'provider')
   assert.deepEqual(result.boundaries, ['sentence', 'word'].map(kind => ({ kind, text: '你好', startSec: .15, endSec: .55 })))
+})
+
+test('Doubao selects official locale parameters for newly added dialect and English presets', async () => {
+  const cases = [
+    ['粤语小洁 3.0', '你好，好耐冇见。', 'yue'],
+    ['长沙小湘 3.0', '这边好热闹。', 'zh-CN-x-changsha'],
+    ['豫州小妮 3.0', '这可真中。', 'zh-CN-x-henan'],
+    ['Tobias 3.0', 'Let’s get started.', 'en-GB'],
+  ]
+  const calls = []
+  const adapter = new DoubaoTts3Adapter({ measureDuration: async () => .7, fetchImpl: async (url, init) => {
+    calls.push([url.pathname, JSON.parse(init.body).language_code])
+    return streamed(speech)
+  } })
+  const catalog = await adapter.systemVoices()
+  for (const [name, text, locale] of cases) {
+    const { voiceId } = catalog.find(voice => voice.name === name)
+    await adapter.invoke({ apiKey: 'fixture' }, { ...request, voiceId, text })
+    assert.deepEqual(calls.at(-1), ['/api/v3/text-to-speech/' + voiceId + '/streaming', locale])
+  }
+  assert.equal(calls.length, cases.length)
 })
 
 test('Doubao handles rejection, incomplete streams and malformed timestamps without resubmitting', async () => {
@@ -149,8 +175,20 @@ test('Doubao preset pricing is editable and survives startup, with one billed op
     await seedBuiltinDoubao(pool, organizationId)
     const [changed] = await pricing.list({ group: 'audio' }, organizationId)
     assert.equal(changed.components[0].salePriceCny, .25)
+    const oldAccountId = doubaoAccountId(provider.id)
+    const oldModelId = provider.id + '-speech'
+    const oldVoiceId = 'sys-' + createHash('sha256').update(oldAccountId + ':' + oldModelId + ':' + monkey).digest('hex').slice(0, 40)
+    await pool.query(`INSERT INTO ai_system_voices
+      (id,organization_id,provider_model_id,upstream_account_id,provider_voice_id,display_name,description,status)
+      VALUES (?,?,?,?,?,?,?,'enabled')`,
+    [oldVoiceId, organizationId, oldModelId, oldAccountId, monkey, '猴哥 3.0', '旧目录'])
     const catalog = await queryDoubao()
     assert.deepEqual(catalog.warnings, [])
+    assert.equal(catalog.voices.length, 69)
+    assert.equal(catalog.voices.find(item => item.sourceVoiceId === monkey).id, oldVoiceId)
+    assert.match(catalog.voices.find(item => item.name === 'Tobias 3.0').description, /英式英语/)
+    assert.deepEqual(await queryDoubao(), catalog)
+    assert.equal(upstreamCalls, 0)
     assert.equal(catalog.models[0].prices.per1000Characters, 25)
     assert.equal((await data(await client(''))).voices.length, 0)
     const voice = catalog.voices.find(item => item.sourceVoiceId === monkey)

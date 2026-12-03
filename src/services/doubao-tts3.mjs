@@ -2,19 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { BufferSource, Input, MP3 } from 'mediabunny'
 import { billableSpeechCharacters } from './media-billing.mjs'
 import { validSpeechBoundaries } from './minimax-speech-timing.mjs'
-import { DOUBAO_ENDPOINT, DOUBAO_MODEL, DOUBAO_ORIGIN } from './doubao-models.mjs'
+import { DOUBAO_ENDPOINT, DOUBAO_MODEL, DOUBAO_ORIGIN, DOUBAO_VOICES, findDoubaoVoice } from './doubao-models.mjs'
 
-// Selected public 3.0 presets. The older ListSpeakers API does not list 3.0 voices.
-const presets = [
-  ['multi_male_sunwukong_v3_uranus_bigtts', '猴哥 3.0', '孙悟空，角色配音，抖音同款'],
-  ['multi_female_tuanzi_v3_uranus_bigtts', '团子 3.0', '通用女声'],
-  ['multi_male_taocheng_v3_uranus_bigtts', '小天 3.0', '通用男声'],
-  ['multi_male_m191_v3_uranus_bigtts', '云舟 3.0', '通用男声'],
-  ['multi_male_yizhipiannan_v3_uranus_bigtts', '译制片男 3.0', '译制片男声，视频配音，剪映同款'],
-  ['multi_female_tvbnv_v3_uranus_bigtts', 'TVB女声 3.0', '影视配音，剪映同款'],
-  ['multi_female_peiqi_v3_uranus_bigtts', '佩奇猪 3.0', '角色配音，剪映同款'],
-  ['multi_female_mizai_v3_uranus_bigtts', '黑猫侦探社咪仔 3.0', '角色配音，剪映同款'],
-].map(([voiceId, name, description]) => ({ voiceId, name, description }))
+const chineseDialects = new Map([
+  ['长沙话', 'zh-CN-x-changsha'],
+  ['河南话', 'zh-CN-x-henan'],
+  ['四川话', 'zh-CN-x-sichuan'],
+  ['粤语（香港口音）', 'yue'],
+])
 
 const streamError = () => Object.assign(new Error('豆包语音合成结果未确认'), { code: 'VOICE_SYNTHESIS_OUTCOME_UNKNOWN', outcomeUnknown: true })
 const maxStreamBytes = 32 * 1024 * 1024
@@ -82,14 +77,16 @@ export class DoubaoTts3Adapter {
     this.measureDuration = measureDuration
   }
 
-  async systemVoices() { return presets.map(voice => ({ ...voice })) }
+  async systemVoices() { return DOUBAO_VOICES.map(voice => ({ ...voice })) }
 
   async invoke(connection, { model, voiceId, text, speed = 1, includeTimings }) {
-    if (model !== DOUBAO_MODEL || !presets.some(voice => voice.voiceId === voiceId)) {
+    const voice = findDoubaoVoice(voiceId)
+    if (model !== DOUBAO_MODEL || !voice) {
       throw Object.assign(new Error('请选择豆包 3.0 预置音色'), { code: 'VOICE_INPUT_INVALID' })
     }
     const hasHan = /\p{Script=Han}/u.test(text) && !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)
-    const languageCode = hasHan ? 'zh' : /^[\x00-\x7f]+$/.test(text) ? 'en' : 'auto'
+    const englishCode = voice.language === '英语（英式口音）' ? 'en-GB' : 'en'
+    const languageCode = hasHan ? (chineseDialects.get(voice.language) ?? 'zh') : /^[\x00-\x7f\p{P}\p{Z}]+$/u.test(text) ? englishCode : 'auto'
     const enabledTimings = includeTimings === true && languageCode !== 'auto'
     const url = new URL(DOUBAO_ENDPOINT.replace('{voice_id}', encodeURIComponent(voiceId)), DOUBAO_ORIGIN)
     let response

@@ -5,6 +5,7 @@ import { inspectVoiceAudio } from './voice-audio.mjs'
 import { quotePricing, usageEvent, voicePricingSummary } from './compound-pricing.mjs'
 import { billableSpeechCharacters, voicePreviewReservation } from './media-billing.mjs'
 import { publicVoiceSpeech } from './minimax-speech-timing.mjs'
+import { DOUBAO_VOICES, doubaoAccountId, doubaoProviderId, findDoubaoVoice, isDoubaoModelId } from './doubao-models.mjs'
 
 const failure = (code, message, statusCode = 409) => Object.assign(new Error(message), { code, statusCode })
 const fingerprint = input => createHash('sha256').update(JSON.stringify(input)).digest('hex')
@@ -45,18 +46,34 @@ export class PrivateVoiceService {
     return { ...(doubao ? { provider } : {}), models, voices: [...systemRows.map(publicSystemVoice), ...privateRows.map(publicVoice)], warnings }
   }
   async syncSystemVoices(user, modelId) {
-    const [[cached]] = await this.pool.query("SELECT MAX(updated_at) AS refreshed_at FROM ai_system_voices WHERE organization_id=? AND provider_model_id=?", [user.organizationId, modelId])
-    if (cached?.refreshed_at && Date.now() - new Date(cached.refreshed_at).getTime() < 6 * 60 * 60 * 1000) return
+    const doubao = isDoubaoModelId(modelId)
+    if (doubao) {
+      // A new shipped catalog should replace the older snapshot on the first read.
+      const accountId = doubaoAccountId(doubaoProviderId(user.organizationId))
+      const [cached] = await this.pool.query(`SELECT provider_voice_id,display_name,description FROM ai_system_voices
+        WHERE organization_id=? AND provider_model_id=? AND upstream_account_id=? AND status='enabled'`,
+      [user.organizationId, modelId, accountId])
+      if (cached.length === DOUBAO_VOICES.length && cached.every(row => {
+        const voice = findDoubaoVoice(row.provider_voice_id)
+        return voice && voice.name === row.display_name && voice.description === row.description
+      })) return
+    } else {
+      const [[cached]] = await this.pool.query("SELECT MAX(updated_at) AS refreshed_at FROM ai_system_voices WHERE organization_id=? AND provider_model_id=?", [user.organizationId, modelId])
+      if (cached?.refreshed_at && Date.now() - new Date(cached.refreshed_at).getTime() < 6 * 60 * 60 * 1000) return
+    }
     const context = await this.contexts.resolve(user, modelId)
     const voices = await context.adapter.systemVoices(context.connection)
     const connection = await this.pool.getConnection()
     try {
       await connection.beginTransaction()
       await connection.query("UPDATE ai_system_voices SET status='disabled' WHERE organization_id=? AND provider_model_id=? AND upstream_account_id=?", [user.organizationId, modelId, context.accountId])
-      for (const voice of voices) await connection.query(`INSERT INTO ai_system_voices
-        (id,organization_id,provider_model_id,upstream_account_id,provider_voice_id,display_name,description,status)
-        VALUES (?,?,?,?,?,?,?,'enabled') ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),description=VALUES(description),status='enabled',updated_at=CURRENT_TIMESTAMP(3)`,
-      [systemVoiceId(context.accountId, modelId, voice.voiceId), user.organizationId, modelId, context.accountId, voice.voiceId, voice.name, voice.description])
+      if (voices.length) {
+        const rows = voices.map(voice => [systemVoiceId(context.accountId, modelId, voice.voiceId),
+          user.organizationId, modelId, context.accountId, voice.voiceId, voice.name, voice.description, 'enabled'])
+        await connection.query(`INSERT INTO ai_system_voices
+          (id,organization_id,provider_model_id,upstream_account_id,provider_voice_id,display_name,description,status)
+          VALUES ? ON DUPLICATE KEY UPDATE display_name=VALUES(display_name),description=VALUES(description),status='enabled',updated_at=CURRENT_TIMESTAMP(3)`, [rows])
+      }
       await connection.commit()
     } catch (error) { await connection.rollback(); throw error }
     finally { connection.release() }
