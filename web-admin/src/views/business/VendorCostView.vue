@@ -427,19 +427,23 @@ const coveredMoney = (value: number | string | null, known?: number) =>
 }
 .cost-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(152px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 14px;
 }
 .cost-stats > div,
 .cost-section {
   padding: 18px;
 }
+.cost-stats > div {
+  container-type: inline-size;
+}
 .negative-margin {
   color: #b42318;
 }
 .cost-stats strong {
   display: block;
-  font-size: clamp(19px, 2vw, 32px);
+  font-size: clamp(1.1875rem, 11cqi, 2rem);
+  overflow-wrap: anywhere;
   margin: 8px 0;
 }
 .cost-section h2 {
