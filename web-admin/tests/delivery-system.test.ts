@@ -1,4 +1,4 @@
-import { applySelfUpdate, changePassword, createBuild, getAgentSourceVersion, getSelfUpdateStatus, listBuildPage, listWorkers, publishBuild, saveProject, saveSettings, saveSelfUpdateSource, uploadProjectAsset } from '@/api/delivery-system'
+import { applySelfUpdate, changePassword, createBuild, getAgentSourceVersion, getSelfUpdateStatus, listBuildPage, listProjectBuildSummaries, listWorkers, publishBuild, saveProject, saveSettings, saveSelfUpdateSource, uploadProjectAsset } from '@/api/delivery-system'
 import { projectMenuRows, serializeProjectMenus } from '@/utils/project-menus'
 import { buildArtifactLinks, buildFileUrl, buildPublicUrl, primaryBuildArtifact } from '@/utils/build-artifacts'
 import { diagnosticsFilename, formatDiagnosticsReport } from '@/utils/diagnostics-export'
@@ -59,6 +59,12 @@ describe('delivery and system API contracts', () => {
     const f = vi.spyOn(globalThis, 'fetch').mockImplementation(() => ok({ items: [], page: 1, pageSize: 20, total: 0, totalPages: 1 }))
     await listBuildPage({ search: '3.0.0', searchField: 'version', status: 'succeeded', page: 2, pageSize: 20 })
     expect(String(f.mock.calls[0][0])).toBe('/api/builds?page=2&pageSize=20&search=3.0.0&searchField=version&status=succeeded&sync=background&view=summary')
+  })
+
+  it('requests only the latest build summaries for AI projects', async () => {
+    const f = vi.spyOn(globalThis, 'fetch').mockImplementation(() => ok([]))
+    await listProjectBuildSummaries()
+    expect(f.mock.calls[0][0]).toBe('/api/builds?sync=background&view=project-summary')
   })
 
   it('fetches one log on open, appends deltas, and stops on close', async () => {

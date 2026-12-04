@@ -99,7 +99,7 @@ export function useDeliverySystem(section: DeliverySection) {
             if (!silent) loading.value = false;
             return projects;
           }),
-          api.listBuilds(),
+          api.listProjectBuildSummaries(),
           listAccounts({ page: 1, pageSize: 100 }).then(result => result.items).catch(() => []),
           api.getAgentSourceVersion().catch((error) => ({ configured: false, version: "", history: [], error: toUserMessage(error) })),
           getOrganizationQuotaUsage().catch(() => null),

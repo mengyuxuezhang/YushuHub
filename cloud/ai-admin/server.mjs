@@ -7,6 +7,7 @@ import { restartAuthorizationConnection } from '../../src/services/authorization
 import { officialAuthorization, officialRequest } from '../../src/services/authorization/official-services.mjs'
 import { findSubmittedCenterBuild, centerSubmissionPatch, recoverUnlinkedCenterBuilds } from '../../src/services/build-submission-recovery.mjs'
 import { buildStatusColumns } from '../../src/services/build-status-view.mjs'
+import { readProjectBuildSummaries } from '../../src/repositories/project-build-summaries.mjs'
 import { createBuildSyncCoordinator, syncBeforeBuildList } from '../../src/services/build-sync-coordinator.mjs'
 import { createAuthorizationRuntime, licenseAllowsPermission, licenseBusinessGuard } from '../../src/services/authorization/runtime.mjs'
 import { detectLegacyUpgrade } from '../../src/services/authorization/legacy-upgrade.mjs'
@@ -4641,6 +4642,9 @@ async function listBuildsForUser(user, options = {}) {
     foreground: () => syncCenterBuildsForUser(user),
     onError: error => console.warn('[ai-admin] Background build synchronization failed:', error instanceof Error ? error.message : String(error)),
   })
+  if (options.view === 'project-summary') {
+    return (await readProjectBuildSummaries(db(), user)).map(normalizeBuild)
+  }
   const ownerUserId = user.organizationContext?.legacyOwnerUserId || user.id
   const platform = user.organizationContext?.dataScope === 'platform'
   const columns = options.view === 'list' || options.view === 'summary'

@@ -132,7 +132,7 @@ export function registerAdminBusinessRoutes(app, deps) {
     try {
       const result = await listBuildsForUser(req.user, { ...req.query, sync: req.query.sync === 'background' ? 'background' : req.query.sync !== '0' })
       const { view } = req.query
-      res.json({ success: true, data: view === 'list' || view === 'summary' ? compactBuildList(result, { includeLog: view === 'list' }) : result })
+      res.json({ success: true, data: ['list', 'summary', 'project-summary'].includes(view) ? compactBuildList(result, { includeLog: view === 'list' }) : result })
     } catch (err) {
       next(err)
     }

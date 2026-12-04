@@ -580,6 +580,19 @@ export async function initDatabase(options = {}) {
   await ensureColumn('ai_builds', 'release_status', 'VARCHAR(32) NOT NULL DEFAULT \'\' AFTER release_url')
   await ensureColumn('ai_builds', 'release_error', 'TEXT NULL AFTER release_status')
   await ensureColumn('ai_builds', 'build_target', "VARCHAR(16) NOT NULL DEFAULT 'combined' AFTER version")
+  await ensureColumn('ai_builds', 'project_summary_kind', `VARCHAR(32) GENERATED ALWAYS AS (
+    CASE
+      WHEN BINARY build_target IN ('desktop', 'android') THEN build_target
+      WHEN BINARY build_target IN ('', 'combined') THEN IF(
+        JSON_SEARCH(files, 'one', 'android-%-arm64.apk', NULL, '$[*]') IS NOT NULL
+        AND JSON_SEARCH(files, 'one', 'android-%-update.json', NULL, '$[*]') IS NOT NULL
+        AND (JSON_SEARCH(files, 'one', 'android-%-source.zip', NULL, '$[*]') IS NOT NULL
+          OR JSON_SEARCH(files, 'one', 'android-%-brand.zip', NULL, '$[*]') IS NOT NULL),
+        'combined-android', 'combined')
+    END
+  ) VIRTUAL`)
+  await ensureIndex('ai_builds', 'idx_ai_builds_project_summary', 'ADD KEY idx_ai_builds_project_summary (project_id, project_summary_kind, created_at, id)')
+  await ensureIndex('ai_builds', 'idx_ai_builds_owner_project_summary', 'ADD KEY idx_ai_builds_owner_project_summary (project_id, owner_user_id, project_summary_kind, created_at, id)')
   await ensureColumn('ai_builds', 'source_revision', "VARCHAR(40) NOT NULL DEFAULT '' AFTER build_target")
   await ensureColumn('ai_builds', 'android_release', 'JSON NULL AFTER release_error')
   await ensureColumn('ai_builds', 'android_build_error', 'TEXT NULL AFTER android_release')

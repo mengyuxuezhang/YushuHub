@@ -13,7 +13,7 @@ const link = (patch: Partial<ClientMenuItem> = {}): ClientMenuItem => ({ key: 'h
 
 async function mountProject() {
   vi.spyOn(api, 'listProjects').mockResolvedValue([])
-  vi.spyOn(api, 'listBuilds').mockResolvedValue([])
+  vi.spyOn(api, 'listProjectBuildSummaries').mockResolvedValue([])
   vi.spyOn(api, 'getAgentSourceVersion').mockResolvedValue({ configured: false, version: '', history: [] })
   vi.spyOn(organizations, 'listAccounts').mockResolvedValue({ items: [], page: 1, pageSize: 100, total: 0, totalPages: 1 })
   vi.spyOn(organizations, 'getOrganizationQuotaUsage').mockResolvedValue({ organizationId: 'root', projects: { used: 0, limit: 0 }, builds: { used: 0, limit: 0 } })

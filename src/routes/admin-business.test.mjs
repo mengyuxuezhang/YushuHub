@@ -187,11 +187,13 @@ test('compact build lists exclude embedded images without losing logs, permissio
     assert.deepEqual(rows[0], { ...record, brand: { clientMode: 'personal' } })
     if (paged) assert.equal(res.body.data.total, 1)
     assert.equal(record.brand.logoUrl, 'data:image/png;base64,large')
-    await handler({ query: { view: 'summary' }, user: {} }, res, error => { throw error })
-    const summary = paged ? res.body.data.items[0] : res.body.data[0]
-    assert.equal('log' in summary, false)
-    assert.deepEqual(summary.files, record.files)
-    assert.equal(summary.canOperate, false)
+    for (const view of ['summary', 'project-summary']) {
+      await handler({ query: { view }, user: {} }, res, error => { throw error })
+      const summary = paged ? res.body.data.items[0] : res.body.data[0]
+      assert.equal('log' in summary, false)
+      assert.deepEqual(summary.files, record.files)
+      assert.equal(summary.canOperate, false)
+    }
     await handler({ query: {}, user: {} }, res, error => { throw error })
     assert.equal(res.body.data, original)
   }

@@ -40,7 +40,7 @@ export const deleteProject = (id: string) =>
   api<any>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const uploadProjectAsset = (filename: string, dataUrl: string) =>
   api<{ url: string }>("/api/uploads", json({ filename, dataUrl }));
-export const listBuilds = () => api<any[]>("/api/builds?sync=background&view=summary");
+export const listProjectBuildSummaries = () => api<any[]>("/api/builds?sync=background&view=project-summary");
 export const listBuildPage = (query: PageQuery = {}) => {
   const suffix = pageQueryString(query);
   return api<PageResult<any>>(`/api/builds${suffix ? `${suffix}&` : "?"}sync=background&view=summary`);

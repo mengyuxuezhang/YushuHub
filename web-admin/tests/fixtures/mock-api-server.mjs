@@ -80,7 +80,7 @@ async function readBody(req) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const path = new URL(req.url || '/', `http://${req.headers.host}`).pathname
+  const { pathname: path, searchParams } = new URL(req.url || '/', `http://${req.headers.host}`)
   if (path === '/api/curated-agents' && req.method === 'POST') {
     const body = await readBody(req)
     const created = { ...body, status: 'draft', dependencies: [...(body.skillIds || []).map((id) => ({ type: 'skill', id, required: true })), ...(body.mcpIds || []).map((id) => ({ type: 'mcp', id, required: true }))], editable: true, updatedAt: new Date().toISOString() }
@@ -107,7 +107,10 @@ const server = http.createServer(async (req, res) => {
     return
   }
   res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify({ success: true, data: responses[path] }))
+  const data = path === '/api/builds' && searchParams.get('view') === 'project-summary'
+    ? responses[path].items.slice(0, 1)
+    : responses[path]
+  res.end(JSON.stringify({ success: true, data }))
 })
 
 server.listen(PORT, '127.0.0.1', () => console.log(`Admin mock API listening on http://127.0.0.1:${PORT}`))
