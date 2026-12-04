@@ -3,12 +3,15 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import mysql from 'mysql2/promise'
 import { initDatabase } from '../db/schema.mjs'
+import { buildLogUpdate } from '../services/build-log-cursor.mjs'
 import { buildStatusColumns } from '../services/build-status-view.mjs'
+import { readBuildList } from './build-list.mjs'
+import { readBuildLog } from './build-logs.mjs'
 import { readProjectBuildSummaries } from './project-build-summaries.mjs'
 
 const mysqlUrl = process.env.PROJECT_BUILD_SUMMARY_MYSQL_URL
 
-test('reads only the newest visible project builds with a large build history', { skip: !mysqlUrl }, async t => {
+test('paginates a large build history and reads current project summaries with a small sort buffer', { skip: !mysqlUrl }, async t => {
   const url = new URL(mysqlUrl)
   const name = 'test_project_summaries_' + randomUUID().replaceAll('-', '')
   const connectionOptions = {
@@ -41,12 +44,15 @@ test('reads only the newest visible project builds with a large build history', 
     await database.query(`ALTER TABLE ai_builds
       DROP INDEX idx_ai_builds_project_summary,
       DROP INDEX idx_ai_builds_owner_project_summary,
+      DROP INDEX idx_ai_builds_created,
+      DROP INDEX idx_ai_builds_owner_created,
       DROP COLUMN project_summary_kind`)
     await database.query("INSERT INTO ai_users (id, username, display_name, password_hash) VALUES ('owner','owner','Owner','fixture'), ('foreign','foreign','Foreign','fixture')")
     const projects = [['main', 'owner', 'org'], ['legacy', 'owner', ''], ['other', 'foreign', 'other-org'], ['empty', 'owner', 'org']]
     await database.query(`
       INSERT INTO ai_projects (id, owner_user_id, organization_id, app_name, brand_name, short_name, app_id, config_dir_name)
       VALUES ?`, [projects.map(([id, owner, org]) => [id, owner, org, id, id, id, id, '.' + id])])
+    await database.query("UPDATE ai_projects SET app_name = 'Fixture display name' WHERE id = 'main'")
     const count = 24000
     for (let offset = 0; offset < count; offset += 1000) {
       const history = Array.from({ length: 1000 }, (_, index) => {
@@ -75,14 +81,8 @@ test('reads only the newest visible project builds with a large build history', 
       id, project, owner, target, version, status, JSON.stringify(files), `2026-02-01 00:00:0${second}.000`,
     ])
     await database.query('INSERT INTO ai_builds (id, project_id, owner_user_id, build_target, version, status, files, created_at) VALUES ?', [recent])
-    await database.query("UPDATE ai_builds SET files = JSON_ARRAY('desktop.exe', REPEAT('x', 300000)) WHERE id = 'history-0'")
-    database.release()
-    database = null
-    await pool.end()
-    pool = null
-    await initDatabase(options)
-    database = await pool.getConnection()
-    await database.query("UPDATE ai_projects SET organization_id = '' WHERE id = 'legacy'")
+    await database.query("UPDATE ai_builds SET files = JSON_ARRAY('desktop.exe', REPEAT('x', 300000)) WHERE id IN ('history-0', 'main-desktop-b')")
+    await database.query("UPDATE ai_builds SET log = 'Fixture build log' WHERE id = 'main-desktop-b'")
     await database.query('SET SESSION sort_buffer_size = 262144')
     const oldSql = `SELECT ${buildStatusColumns('b.', { includeLog: false })},
       p.app_name AS project_name, p.client_mode AS project_client_mode, u.username AS owner_username,
@@ -98,9 +98,70 @@ test('reads only the newest visible project builds with a large build history', 
       assert.equal(error.code, 'ER_OUT_OF_SORTMEMORY', error.message)
       t.diagnostic(`MySQL ${engine.version}: old summary reproduced ${error.code}`)
     }
+    try {
+      const [oldPage] = await database.query(oldSql + ' LIMIT ? OFFSET ?', ['owner', 20, 0])
+      assert.equal(oldPage.length, 20)
+      t.diagnostic(`MySQL ${engine.version}: old paged query returned 20 rows`)
+    } catch (error) {
+      assert.equal(error.code, 'ER_OUT_OF_SORTMEMORY', error.message)
+      t.diagnostic(`MySQL ${engine.version}: old paged query reproduced ${error.code}`)
+    }
 
+    database.release()
+    database = null
+    await pool.end()
+    pool = null
+    await initDatabase(options)
+    database = await pool.getConnection()
+    await database.query("UPDATE ai_projects SET organization_id = '' WHERE id = 'legacy'")
+    await database.query('SET SESSION sort_buffer_size = 262144')
     const scoped = { id: 'staff', organizationContext: { organizationId: 'org', legacyOwnerUserId: 'owner' } }
     const platform = { id: 'owner', organizationContext: { dataScope: 'platform' } }
+
+    await t.test('paged builds keep their order, search, filter and log semantics', async () => {
+      const query = { page: 1, pageSize: 20, view: 'summary' }
+      const page = await readBuildList(database, platform, query)
+      const next = await readBuildList(database, platform, { ...query, page: 2 })
+      const ids = page.items.map(build => build.id)
+      assert.equal(page.total, count + recent.length)
+      assert.equal(page.items.length, 20)
+      assert.equal(next.items.length, 20)
+      assert.equal(next.total, page.total)
+      assert.ok(next.items.every(build => !ids.includes(build.id)), 'consecutive pages must not overlap')
+      assert.deepEqual(ids.slice(0, 8), [
+        'other-android', 'foreign-build', 'legacy-mismatch', 'main-desktop-b',
+        'main-desktop-a', 'legacy-incomplete', 'main-android', 'legacy-valid',
+      ])
+      const wide = page.items.find(build => build.id === 'main-desktop-b')
+      assert.equal(wide.files[1].length, 300000)
+      assert.ok(!Object.hasOwn(wide, 'log'))
+      assert.equal(page.items.find(build => build.id === 'foreign-build').can_operate, 0)
+      const scopedPage = await readBuildList(database, scoped, query)
+      assert.equal(scopedPage.total, page.total - 2)
+      assert.ok(scopedPage.items.every(build => build.owner_user_id === 'owner' && build.can_operate === 1))
+
+      for (const [searchField, search, status, expected] of [
+        ['buildId', 'legacy-mismatch', 'all', ['legacy-mismatch']],
+        ['project', 'Fixture display name', 'failed', ['main-desktop-b']],
+        ['owner', 'Foreign', 'queued', ['other-android', 'foreign-build']],
+        ['version', '2.0.0', 'succeeded', ['main-desktop-a', 'legacy-valid']],
+        ['all', 'Fixture display name', 'running', ['main-android']],
+        ['all', 'missing-task', 'all', []],
+      ]) {
+        const found = await readBuildList(database, platform, { ...query, searchField, search, status })
+        assert.equal(found.total, expected.length, searchField)
+        assert.deepEqual(found.items.map(build => build.id), expected, searchField)
+      }
+      assert.deepEqual((await readBuildList(database, platform, { ...query, page: page.totalPages + 1 })).items, [])
+
+      const log = await readBuildLog(database, scoped, wide.id)
+      const first = buildLogUpdate(log, wide.id)
+      assert.equal(first.text, 'Fixture build log')
+      assert.equal(buildLogUpdate(log, wide.id, first.cursor).text, '')
+      assert.equal(await readBuildLog(database, scoped, 'foreign-build'), null)
+      t.diagnostic(`MySQL ${engine.version}: fetched two ordered pages of 20 from ${page.total} builds`)
+    })
+
     const before = await indexReads(database)
     const statements = []
     const rows = await readProjectBuildSummaries({

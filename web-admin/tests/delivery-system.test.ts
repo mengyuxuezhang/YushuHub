@@ -153,6 +153,37 @@ describe('delivery and system API contracts', () => {
     }
   })
 
+  it('renders the build page returned by server-side search and status filtering', async () => {
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(url => {
+      const filtered = new URL(String(url), 'http://localhost').searchParams.has('search')
+      const build = filtered
+        ? { id: 'matching-build', version: '2.5.0', status: 'failed' }
+        : { id: 'latest-build', version: '3.0.0', status: 'queued' }
+      return ok({ items: [build], page: 1, pageSize: 20, total: 1, totalPages: 1 })
+    })
+    let delivery!: ReturnType<typeof useDeliverySystem>
+    const host = document.createElement('div')
+    const app = createApp({
+      setup() {
+        delivery = useDeliverySystem('builds')
+        return () => h(BuildTable, { d: delivery })
+      },
+    }).use(createPinia())
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('latest-build'))
+      delivery.search.value = '2.5.0'
+      delivery.searchField.value = 'version'
+      delivery.statusFilter.value = 'failed'
+      await delivery.submitSearch()
+      expect(String(request.mock.lastCall?.[0])).toContain('search=2.5.0&searchField=version&status=failed')
+      expect(host.textContent).toContain('matching-build')
+      expect(host.textContent).not.toContain('latest-build')
+    } finally {
+      app.unmount()
+    }
+  })
+
   it('keeps settings secrets and passwords in request bodies', async () => {
     const f = vi.spyOn(globalThis, 'fetch').mockImplementation(() => ok({}))
     await saveSettings({ smtpPass: 'secret' })

@@ -6,7 +6,7 @@ import { registerAuthorizationOnboardingRoutes } from '../../src/routes/authoriz
 import { restartAuthorizationConnection } from '../../src/services/authorization/restart.mjs'
 import { officialAuthorization, officialRequest } from '../../src/services/authorization/official-services.mjs'
 import { findSubmittedCenterBuild, centerSubmissionPatch, recoverUnlinkedCenterBuilds } from '../../src/services/build-submission-recovery.mjs'
-import { buildStatusColumns } from '../../src/services/build-status-view.mjs'
+import { readBuildList } from '../../src/repositories/build-list.mjs'
 import { readProjectBuildSummaries } from '../../src/repositories/project-build-summaries.mjs'
 import { createBuildSyncCoordinator, syncBeforeBuildList } from '../../src/services/build-sync-coordinator.mjs'
 import { createAuthorizationRuntime, licenseAllowsPermission, licenseBusinessGuard } from '../../src/services/authorization/runtime.mjs'
@@ -4645,47 +4645,8 @@ async function listBuildsForUser(user, options = {}) {
   if (options.view === 'project-summary') {
     return (await readProjectBuildSummaries(db(), user)).map(normalizeBuild)
   }
-  const ownerUserId = user.organizationContext?.legacyOwnerUserId || user.id
-  const platform = user.organizationContext?.dataScope === 'platform'
-  const columns = options.view === 'list' || options.view === 'summary'
-    ? buildStatusColumns('b.', { includeLog: options.view === 'list' })
-    : 'b.*'
-  let sql = platform
-    ? `SELECT ${columns}, p.app_name AS project_name, p.client_mode AS project_client_mode, u.username AS owner_username, u.display_name AS owner_display_name, u.role AS owner_role,
-        CASE WHEN b.owner_user_id = ? AND (b.center_supplier_id IS NULL OR b.center_supplier_id = '') THEN 1 ELSE 0 END AS can_operate
-       FROM ai_builds b
-       LEFT JOIN ai_projects p ON p.id = b.project_id
-       LEFT JOIN ai_users u ON u.id = b.owner_user_id`
-    : `SELECT ${columns}, p.app_name AS project_name, p.client_mode AS project_client_mode, u.username AS owner_username, u.display_name AS owner_display_name, u.role AS owner_role,
-        1 AS can_operate
-       FROM ai_builds b
-       LEFT JOIN ai_projects p ON p.id = b.project_id
-       LEFT JOIN ai_users u ON u.id = b.owner_user_id
-       WHERE b.owner_user_id = ?`
-  const params = [ownerUserId], filterParams = []
-  const filters = []
-  const status = String(options.status || '').trim()
-  const search = buildListSearch(options, {
-    buildId: ['b.id'],
-    project: ['b.project_id', 'p.app_name'],
-    version: ['b.version'],
-    owner: ['u.username', 'u.display_name'],
-  })
-  if (search.clause) { filters.push(search.clause); filterParams.push(...search.params) }
-  if (status && status !== 'all') { filters.push('b.status=?'); filterParams.push(status) }
-  if (filters.length) sql += `${platform ? ' WHERE ' : ' AND '}${filters.join(' AND ')}`
-  const paged = isPaginationRequested(options), pagination = parsePagination(options)
-  let total = 0
-  if (paged) {
-    const countWhere = [platform ? null : 'b.owner_user_id=?', ...filters].filter(Boolean)
-    const countParams = platform ? filterParams : [ownerUserId, ...filterParams]
-    const [[countRow]] = await db().query(`SELECT COUNT(*) AS total FROM ai_builds b LEFT JOIN ai_projects p ON p.id=b.project_id LEFT JOIN ai_users u ON u.id=b.owner_user_id${countWhere.length ? ` WHERE ${countWhere.join(' AND ')}` : ''}`, countParams)
-    total = Number(countRow?.total || 0)
-  }
-  sql += ` ORDER BY b.created_at DESC${paged ? ' LIMIT ? OFFSET ?' : ''}`
-  const [rows] = await db().query(sql, [...params, ...filterParams, ...(paged ? [pagination.pageSize, pagination.offset] : [])])
-  const items = rows.map(normalizeBuild)
-  return paged ? pageResult(items, total, pagination) : items
+  const result = await readBuildList(db(), user, options)
+  return Array.isArray(result) ? result.map(normalizeBuild) : { ...result, items: result.items.map(normalizeBuild) }
 }
 
 async function updateBuild(buildId, patch, { expectedStatus, expectedUpdatedAt } = {}) {

@@ -60,6 +60,7 @@ export function useDeliverySystem(section: DeliverySection) {
   let refreshTimer: number | undefined;
   let pendingLoads = 0;
   const filtered = computed(() => {
+    if (section === "builds") return rows.value;
     const keyword = appliedSearch.value.toLowerCase();
     return rows.value.filter((item) => {
       if (section === "projects" && statusFilter.value !== "all" && item.status !== statusFilter.value) return false;

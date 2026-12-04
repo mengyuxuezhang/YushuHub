@@ -593,6 +593,8 @@ export async function initDatabase(options = {}) {
   ) VIRTUAL`)
   await ensureIndex('ai_builds', 'idx_ai_builds_project_summary', 'ADD KEY idx_ai_builds_project_summary (project_id, project_summary_kind, created_at, id)')
   await ensureIndex('ai_builds', 'idx_ai_builds_owner_project_summary', 'ADD KEY idx_ai_builds_owner_project_summary (project_id, owner_user_id, project_summary_kind, created_at, id)')
+  await ensureIndex('ai_builds', 'idx_ai_builds_created', 'ADD KEY idx_ai_builds_created (created_at, id)')
+  await ensureIndex('ai_builds', 'idx_ai_builds_owner_created', 'ADD KEY idx_ai_builds_owner_created (owner_user_id, created_at, id)')
   await ensureColumn('ai_builds', 'source_revision', "VARCHAR(40) NOT NULL DEFAULT '' AFTER build_target")
   await ensureColumn('ai_builds', 'android_release', 'JSON NULL AFTER release_error')
   await ensureColumn('ai_builds', 'android_build_error', 'TEXT NULL AFTER android_release')
