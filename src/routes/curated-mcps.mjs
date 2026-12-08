@@ -252,6 +252,7 @@ export function registerCuratedMcpRoutes(app, {
   keyOwnerUserIdForEndUser,
   centerMode = false,
   fetchCenterCatalog = null,
+  marketImages = null,
   reportCenterSync = null,
 }) {
   const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next)
@@ -278,7 +279,7 @@ export function registerCuratedMcpRoutes(app, {
     const [rows] = await db().query(`SELECT m.id,m.name,m.status,m.icon_url,v.version
       FROM ai_curated_mcps m LEFT JOIN ai_curated_mcp_versions v ON v.id=m.current_version_id
       WHERE m.source_type='official_sync'`)
-    const { added, updated, removed } = diffMarketCatalog(remoteItems, rows)
+    const { added, updated, removed } = diffMarketCatalog(remoteItems, rows, 'iconUrl', marketImages?.target)
     const items = [
       ...added.map((item) => ({ id: item.id, name: item.name, version: item.version, changeType: 'added' })),
       ...updated.map((item) => ({ id: item.id, name: item.name, version: item.version, changeType: 'updated' })),
@@ -308,16 +309,22 @@ export function registerCuratedMcpRoutes(app, {
         continue
       }
       const [[currentVersion]] = existing?.current_version_id ? await db().query('SELECT version FROM ai_curated_mcp_versions WHERE id=?', [existing.current_version_id]) : [[]]
-      const changed = !existing || existing.status !== 'published' || currentVersion?.version !== item.version || marketImageChanged(item, existing)
       try {
         const { id: mcpId, version, config, configSha256 } = validateCenterMcpCatalogItem(item)
+        const iconUrl = marketImages
+          ? await marketImages.sync(item, 'iconUrl').catch(error => {
+            result.failed.push({ mcpId: item.id, error: error.message })
+            return existing?.icon_url || ''
+          })
+          : String(item.iconUrl || '')
+        const changed = !existing || existing.status !== 'published' || currentVersion?.version !== version || marketImageChanged({ iconUrl }, existing)
         const versionId = `official-${crypto.createHash('sha256').update(`${mcpId}:${version}`).digest('hex').slice(0, 48)}`
         onProgress({ stage: 'verifying', message: `正在校验：${item.name || item.id} v${version}`, percent: 10 + Math.round((index / Math.max(1, remoteItems.length)) * 78), current: index + 1, total: remoteItems.length, currentMcp: item.name || item.id })
         await db().query(`INSERT INTO ai_curated_mcps
           (id,name,description,category,tags_json,icon_url,default_delivery_policy,status,current_version_id,owner_user_id,source_type,source_mcp_id,created_by)
           VALUES (?,?,?,?,?,?,?,'published',?,'official-center','official_sync',?,'official-center')
           ON DUPLICATE KEY UPDATE name=VALUES(name),description=VALUES(description),category=VALUES(category),tags_json=VALUES(tags_json),icon_url=VALUES(icon_url),default_delivery_policy=VALUES(default_delivery_policy),status='published',current_version_id=VALUES(current_version_id),source_type='official_sync',source_mcp_id=VALUES(source_mcp_id)`,
-        [mcpId, String(item.name || mcpId).slice(0, 160), String(item.description || '').slice(0, 10000), String(item.category || '').slice(0, 80), JSON.stringify(Array.isArray(item.tags) ? item.tags.slice(0, 20).map(String) : []), String(item.iconUrl || '').slice(0, 2000), DELIVERY.has(item.defaultDeliveryPolicy) ? item.defaultDeliveryPolicy : 'market', versionId, mcpId])
+        [mcpId, String(item.name || mcpId).slice(0, 160), String(item.description || '').slice(0, 10000), String(item.category || '').slice(0, 80), JSON.stringify(Array.isArray(item.tags) ? item.tags.slice(0, 20).map(String) : []), iconUrl.slice(0, 2000), DELIVERY.has(item.defaultDeliveryPolicy) ? item.defaultDeliveryPolicy : 'market', versionId, mcpId])
         await db().query(`INSERT INTO ai_curated_mcp_versions
           (id,mcp_id,version,release_notes,min_desktop_version,config_json,config_sha256,status,published_at,created_by)
           VALUES (?,?,?,?,?,?,?,'published',CURRENT_TIMESTAMP(3),'official-center')
@@ -504,7 +511,7 @@ export function registerCuratedMcpRoutes(app, {
       WHERE m.status='published' AND v.status='published' ORDER BY m.updated_at ASC`)
     res.setHeader('Cache-Control', 'private, no-store')
     const items = await Promise.all(rows.map(async (row) => ({ ...resourceJson(row), marketTypes: await mcpMarketTypes(row.id), versionId: row.version_id, version: row.version, releaseNotes: row.release_notes || '', minDesktopVersion: row.min_desktop_version || '', config: parseJson(row.config_json, null), configSha256: row.config_sha256 })))
-    res.json({ success: true, data: { items: publicMarketCatalogItems(items, 'iconUrl', req), cursor: rows.at(-1)?.updated_at || '' } })
+    res.json({ success: true, data: { items: await publicMarketCatalogItems(items, 'iconUrl', req, undefined, marketImages), cursor: rows.at(-1)?.updated_at || '' } })
   })
   app.get('/api/center/curated-mcps/catalog', requireCenterAuth, centerCatalogHandler)
   app.post('/api/center/curated-mcps/catalog', requireCenterAuth, centerCatalogHandler)

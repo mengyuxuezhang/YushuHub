@@ -166,6 +166,7 @@ export function registerCuratedSkillRoutes(app, {
   keyOwnerUserIdForEndUser,
   centerMode = false,
   fetchCenterCatalog = null,
+  marketImages = null,
   fetchCenterPackage = null,
   fetchCenterLease = null,
   reportCenterSync = null,
@@ -209,7 +210,7 @@ export function registerCuratedSkillRoutes(app, {
     const [rows] = await db().query(`SELECT s.id, s.name, s.status, s.cover_url, v.version
       FROM ai_curated_skills s LEFT JOIN ai_curated_skill_versions v ON v.id=s.current_version_id
       WHERE s.source_type='official_sync'`)
-    const { added, updated, removed } = diffMarketCatalog(remoteItems, rows, 'coverUrl')
+    const { added, updated, removed } = diffMarketCatalog(remoteItems, rows, 'coverUrl', marketImages?.target)
     const items = [
       ...added.map((item) => ({ id: item.id, name: item.name, version: item.version, changeType: 'added' })),
       ...updated.map((item) => ({ id: item.id, name: item.name, version: item.version, changeType: 'updated' })),
@@ -247,12 +248,18 @@ export function registerCuratedSkillRoutes(app, {
       }
       const current = existing?.current_version_id ? await findVersion(item.id, existing.current_version_id) : null
       try {
+        const coverUrl = marketImages
+          ? await marketImages.sync(item, 'coverUrl').catch(error => {
+            result.failed.push({ skillId: item.id, error: error.message })
+            return existing?.cover_url || ''
+          })
+          : item.coverUrl || ''
         if (existing?.status === 'published' && current?.version === item.version) {
           // The cover belongs to catalog metadata, not to the signed skill package.
           // Refresh it even when the package version is unchanged.
-          const imageChanged = marketImageChanged(item, existing, 'coverUrl')
+          const imageChanged = marketImageChanged({ coverUrl }, existing, 'coverUrl')
           if (imageChanged) {
-            await db().query('UPDATE ai_curated_skills SET cover_url=? WHERE id=?', [item.coverUrl || '', item.id])
+            await db().query('UPDATE ai_curated_skills SET cover_url=? WHERE id=?', [coverUrl, item.id])
           }
           await replaceSkillMarketPlacements(item.id, skillMarketTypes(item))
           if (imageChanged) result.updated += 1
@@ -282,7 +289,7 @@ export function registerCuratedSkillRoutes(app, {
           (id,slug,name,description,category,tags_json,cover_url,distribution_type,default_delivery_policy,status,current_version_id,owner_user_id,source_type,source_skill_id,created_by)
           VALUES (?,?,?,?,?,?,?,?,?,'published',?,'official-center','official_sync',?,'official-center')
           ON DUPLICATE KEY UPDATE name=VALUES(name),description=VALUES(description),category=VALUES(category),tags_json=VALUES(tags_json),cover_url=VALUES(cover_url),distribution_type=VALUES(distribution_type),default_delivery_policy=VALUES(default_delivery_policy),status='published',current_version_id=VALUES(current_version_id),source_type='official_sync',source_skill_id=VALUES(source_skill_id)`,
-        [item.id, item.id, item.name, item.description || '', item.category || '', JSON.stringify(item.tags || []), item.coverUrl || '', item.distributionType, item.defaultDeliveryPolicy || 'market', versionId, item.id])
+        [item.id, item.id, item.name, item.description || '', item.category || '', JSON.stringify(item.tags || []), coverUrl, item.distributionType, item.defaultDeliveryPolicy || 'market', versionId, item.id])
         await db().query(`INSERT INTO ai_curated_skill_versions
           (id,skill_id,version,release_notes,min_desktop_version,manifest_json,package_path,package_sha256,encrypted_dek_json,status,published_at,created_by)
           VALUES (?,?,?,?,?,?,?,?,?,'published',CURRENT_TIMESTAMP(3),'official-center')
@@ -693,7 +700,7 @@ export function registerCuratedSkillRoutes(app, {
       const [placements] = await db().query("SELECT market_type FROM ai_curated_skill_market_placements WHERE curated_skill_id=? AND status='published' ORDER BY market_type", [row.id])
       return { ...skillJson(row), marketTypes: placements.map((item) => item.market_type), versionId: row.version_id, version: row.version, releaseNotes: row.release_notes, minDesktopVersion: row.min_desktop_version, manifest: parseJson(row.manifest_json, null) }
     }))
-    res.json({ success: true, data: { items: publicMarketCatalogItems(items, 'coverUrl', req), signingPublicKey: await getSigningPublicKeyPem(), cursor: rows.at(-1)?.updated_at || req.query?.since || req.body?.since || '' } })
+    res.json({ success: true, data: { items: await publicMarketCatalogItems(items, 'coverUrl', req, undefined, marketImages), signingPublicKey: await getSigningPublicKeyPem(), cursor: rows.at(-1)?.updated_at || req.query?.since || req.body?.since || '' } })
   }
   app.get('/api/center/curated-skills/catalog', requireCenterAuth, centerCatalogHandler)
   app.post('/api/center/curated-skills/catalog', requireCenterAuth, centerCatalogHandler)

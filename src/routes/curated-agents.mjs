@@ -51,8 +51,8 @@ function dependencies(body) {
   return [...new Map(result.map((item) => [`${item.type}:${item.id}`, item])).values()]
 }
 
-export function diffAgentCatalog(remoteItems = [], localItems = []) {
-  return diffMarketCatalog(remoteItems, localItems)
+export function diffAgentCatalog(remoteItems = [], localItems = [], imageTarget) {
+  return diffMarketCatalog(remoteItems, localItems, 'iconUrl', imageTarget)
 }
 
 function audienceFromBody(body) {
@@ -195,7 +195,7 @@ async function clientInstallation(req, agentId) {
   return installation || null
 }
 
-export function registerCuratedAgentRoutes(app, { keyOwnerUserIdForEndUser, centerMode = false, fetchCenterCatalog = null, reportCenterSync = null }) {
+export function registerCuratedAgentRoutes(app, { keyOwnerUserIdForEndUser, centerMode = false, fetchCenterCatalog = null, reportCenterSync = null, marketImages = null }) {
   const syncJobs = new Map()
   let activeSyncJobId = ''
   const syncJobJson = (job) => ({ ...job })
@@ -210,7 +210,7 @@ export function registerCuratedAgentRoutes(app, { keyOwnerUserIdForEndUser, cent
     const catalog = await fetchCenterCatalog()
     const remoteItems = requireMarketCatalogItems(catalog)
     const [localItems] = await db().query("SELECT id,name,version,status,icon_url,publisher_name,profile_labels_json,usage_label,expertise_tags_json,starter_prompts_json FROM ai_curated_agents WHERE source_type='official_sync'")
-    const diff = diffAgentCatalog(remoteItems, localItems)
+    const diff = diffAgentCatalog(remoteItems, localItems, marketImages?.target)
     const items = [
       ...diff.added.map((item) => ({ id: item.id, name: item.name, version: item.version, changeType: 'added' })),
       ...diff.updated.map((item) => ({ id: item.id, name: item.name, version: item.version, changeType: 'updated' })),
@@ -243,13 +243,19 @@ export function registerCuratedAgentRoutes(app, { keyOwnerUserIdForEndUser, cent
         const id = safeId(item.id); const name = String(item.name || '').trim().slice(0, 160); const description = String(item.description || '').trim().slice(0, 4000); const prompt = String(item.prompt || '').trim().slice(0, 65536); const version = safeVersion(item.version)
         if (!name || !description || !prompt) throw new Error('专家名称、用途说明和行为指令不能为空')
         const marketPresentation = presentation(item)
-        const changed = !existing || existing.status !== 'published' || existing.version !== version || marketImageChanged(item, existing)
+        const iconUrl = marketImages
+          ? await marketImages.sync(item, 'iconUrl').catch(error => {
+            result.failed.push({ agentId: item.id, error: error.message })
+            return existing?.icon_url || ''
+          })
+          : String(item.iconUrl || '')
+        const changed = !existing || existing.status !== 'published' || existing.version !== version || marketImageChanged({ iconUrl }, existing)
           || JSON.stringify(marketPresentation) !== JSON.stringify({ publisherName: existing.publisher_name || '', profileLabels: boundedList(existing.profile_labels_json, 4, 40), usageLabel: existing.usage_label || '', expertiseTags: boundedList(existing.expertise_tags_json, 8, 40), starterPrompts: boundedList(existing.starter_prompts_json, 6, 500) })
         await db().query(`INSERT INTO ai_curated_agents
           (id,name,description,prompt,icon_url,publisher_name,profile_labels_json,usage_label,expertise_tags_json,starter_prompts_json,version,permission_mode,status,owner_user_id,source_type,source_agent_id,created_by)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'published','official-center','official_sync',?,'official-center')
           ON DUPLICATE KEY UPDATE name=VALUES(name),description=VALUES(description),prompt=VALUES(prompt),icon_url=VALUES(icon_url),publisher_name=VALUES(publisher_name),profile_labels_json=VALUES(profile_labels_json),usage_label=VALUES(usage_label),expertise_tags_json=VALUES(expertise_tags_json),starter_prompts_json=VALUES(starter_prompts_json),version=VALUES(version),permission_mode=VALUES(permission_mode),status='published',source_type='official_sync',source_agent_id=VALUES(source_agent_id)`,
-        [id, name, description, prompt, String(item.iconUrl || '').slice(0, 2000), marketPresentation.publisherName, JSON.stringify(marketPresentation.profileLabels), marketPresentation.usageLabel, JSON.stringify(marketPresentation.expertiseTags), JSON.stringify(marketPresentation.starterPrompts), version, PERMISSION_MODES.has(item.permissionMode) ? item.permissionMode : 'default', id])
+        [id, name, description, prompt, iconUrl.slice(0, 2000), marketPresentation.publisherName, JSON.stringify(marketPresentation.profileLabels), marketPresentation.usageLabel, JSON.stringify(marketPresentation.expertiseTags), JSON.stringify(marketPresentation.starterPrompts), version, PERMISSION_MODES.has(item.permissionMode) ? item.permissionMode : 'default', id])
         await replaceDependencies(id, dependencies({ skillIds: (item.dependencies || []).filter((dep) => dep.type === 'skill').map((dep) => dep.id), mcpIds: (item.dependencies || []).filter((dep) => dep.type === 'mcp').map((dep) => dep.id) }))
         await replaceMarketPlacements(id, marketTypesFromBody(item), 'official-center', 'published')
         if (!existing || existing.status !== 'published') {
@@ -413,7 +419,7 @@ export function registerCuratedAgentRoutes(app, { keyOwnerUserIdForEndUser, cent
     const [rows] = await db().query("SELECT * FROM ai_curated_agents WHERE status='published' AND source_type='local' ORDER BY updated_at ASC")
     const items = await Promise.all(rows.map((row) => agentJson(row, false)))
     res.setHeader('Cache-Control', 'private, no-store')
-    res.json({ success: true, data: { items: publicMarketCatalogItems(items, 'iconUrl', req), cursor: rows.at(-1)?.updated_at || '' } })
+    res.json({ success: true, data: { items: await publicMarketCatalogItems(items, 'iconUrl', req, undefined, marketImages), cursor: rows.at(-1)?.updated_at || '' } })
   })
   app.get('/api/center/curated-agents/catalog', requireCenterAuth, centerCatalogHandler)
   app.post('/api/center/curated-agents/catalog', requireCenterAuth, centerCatalogHandler)

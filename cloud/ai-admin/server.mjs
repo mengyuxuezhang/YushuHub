@@ -196,6 +196,7 @@ import {
 } from '../../src/services/model-pricing.mjs'
 import { normalizeModelReasoning } from '../../src/services/model-reasoning.mjs'
 import { startMarketAutoSync } from '../../src/services/market-auto-sync.mjs'
+import { createMarketImageStorage, readMarketImageResponse } from '../../src/services/market-images.mjs'
 import { createCustomHomepageService } from '../../src/services/custom-homepage.mjs'
 import { createLoginProtectionService } from '../../src/services/login-protection.mjs'
 
@@ -6805,11 +6806,24 @@ if (process.env.CLIENT_REMOTE_RELAY_ENABLED === '1') {
   }), process.env.CLIENT_REMOTE_RELAY_PROJECT_ID?.trim())
 }
 registerClientProjectPolicyRoutes(app)
+const marketImages = createMarketImageStorage({
+  uploadDir: UPLOAD_DIR,
+  publicBaseUrl: PUBLIC_ADMIN_BASE_URL,
+  fetchCenterImage: async (uploadPath) => {
+    const center = await getBuildCenterConfig()
+    if (!center.enabled) throw new Error('官方构建中心未配置')
+    return readMarketImageResponse(await fetch(center.url + uploadPath, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    }))
+  },
+})
 const curatedPluginSync = registerPluginMarketRoutes(app, undefined, undefined, {
   centerMode: CENTER_SUPPLIER_MANAGEMENT_ENABLED,
-  fetchCatalog: () => buildCenterApi('/api/center/curated-plugins/catalog'),
+  fetchCatalog: () => buildCenterApi('/api/center/curated-plugins/catalog', { marketImages: true }),
   fetchPackage: (id, version) => buildCenterApi(`/api/center/curated-plugins/${id}/${version}/package`),
   publicBaseUrl: PUBLIC_ADMIN_BASE_URL,
+  marketImages,
 })
 registerClientApiRoutes(app, {
   registerEndUser,
@@ -6869,7 +6883,8 @@ registerPaymentRoutes(app, {
 const curatedSkillSync = registerCuratedSkillRoutes(app, {
   keyOwnerUserIdForEndUser,
   centerMode: CENTER_SUPPLIER_MANAGEMENT_ENABLED,
-  fetchCenterCatalog: () => buildCenterApi('/api/center/curated-skills/catalog'),
+  fetchCenterCatalog: () => buildCenterApi('/api/center/curated-skills/catalog', { marketImages: true }),
+  marketImages,
   fetchCenterPackage: (skillId, version) => buildCenterBinary(`/api/center/curated-skills/${encodeURIComponent(skillId)}/versions/${encodeURIComponent(version)}/package`),
   fetchCenterLease: (skillId, version, body) => buildCenterApi(`/api/center/curated-skills/${encodeURIComponent(skillId)}/versions/${encodeURIComponent(version)}/lease`, body),
   reportCenterSync: (body) => buildCenterApi('/api/center/curated-skills/sync-report', body),
@@ -6877,13 +6892,15 @@ const curatedSkillSync = registerCuratedSkillRoutes(app, {
 const curatedMcpSync = registerCuratedMcpRoutes(app, {
   keyOwnerUserIdForEndUser,
   centerMode: CENTER_SUPPLIER_MANAGEMENT_ENABLED,
-  fetchCenterCatalog: () => buildCenterApi('/api/center/curated-mcps/catalog'),
+  fetchCenterCatalog: () => buildCenterApi('/api/center/curated-mcps/catalog', { marketImages: true }),
+  marketImages,
   reportCenterSync: (body) => buildCenterApi('/api/center/curated-mcps/sync-report', body),
 })
 const curatedAgentSync = registerCuratedAgentRoutes(app, {
   keyOwnerUserIdForEndUser,
   centerMode: CENTER_SUPPLIER_MANAGEMENT_ENABLED,
-  fetchCenterCatalog: () => buildCenterApi('/api/center/curated-agents/catalog'),
+  fetchCenterCatalog: () => buildCenterApi('/api/center/curated-agents/catalog', { marketImages: true }),
+  marketImages,
   reportCenterSync: (body) => buildCenterApi('/api/center/curated-agents/sync-report', body),
 })
 startMarketAutoSync({

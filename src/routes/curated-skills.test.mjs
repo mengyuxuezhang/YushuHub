@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 
 import { DEFAULT_ROLE_TEMPLATES } from '../config/constants.mjs'
 import { agentOwnsCuratedSkill, canDeleteCuratedSkill, isReservedDesktopCapabilitySkillId, registerCuratedSkillRoutes } from './curated-skills.mjs'
 import { setPool } from '../db/pool.mjs'
 import { PUBLIC_ADMIN_BASE_URL } from '../config/env.mjs'
 import { publicMarketCatalogItems } from '../services/market-catalog-sync.mjs'
+import { createMarketImageStorage, readMarketImageResponse } from '../services/market-images.mjs'
+import express from 'express'
 
 function skillRoutes(options = {}) {
   const routes = new Map()
@@ -135,9 +140,37 @@ test('market catalogs normalize uploaded images and preserve external URLs and c
   }
 })
 
-test('skill sync refreshes same-version covers without downloading or changing package distribution', async () => {
+test('skill sync mirrors cover revisions and serves them locally without downloading the same skill package', async (t) => {
+  const temporary = await mkdtemp(path.join(tmpdir(), 'market-images-'))
+  t.after(() => rm(temporary, { recursive: true, force: true }))
+  const centerDir = path.join(temporary, 'center')
+  const agentDir = path.join(temporary, 'agent')
+  const publishDir = path.join(centerDir, 'admin')
+  await mkdir(publishDir, { recursive: true })
+  function serveUploads(directory) {
+    const app = express()
+    app.use('/uploads', express.static(directory, { immutable: true, maxAge: '30d' }))
+    return new Promise(resolve => {
+      const server = app.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`))
+      t.after(() => new Promise(resolve => server.close(resolve)))
+    })
+  }
+  const [centerBase, agentBase] = await Promise.all([serveUploads(centerDir), serveUploads(agentDir)])
+  const centerImages = createMarketImageStorage({ uploadDir: centerDir, publicBaseUrl: centerBase })
+  let imageDownloads = 0
+  let failDownload = false
+  const marketImages = createMarketImageStorage({
+    uploadDir: agentDir, publicBaseUrl: agentBase,
+    fetchCenterImage: async pathname => {
+      imageDownloads += 1
+      const bytes = await readMarketImageResponse(await fetch(centerBase + pathname))
+      return failDownload ? Buffer.alloc(bytes.length) : bytes
+    },
+  })
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWZkAAAAASUVORK5CYII=', 'base64')
   const local = { id: 'official-skill', name: '技能', version: '1.0.0', current_version_id: 'version-id', status: 'published', source_type: 'official_sync', cover_url: '' }
-  const remote = { id: local.id, name: local.name, version: local.version, coverUrl: '' }
+  const sourceUrl = centerBase + '/uploads/admin/skill.png'
+  const remote = { id: local.id, name: local.name, version: local.version, coverUrl: sourceUrl }
   let failCoverWrite = false
   let downloads = 0
   setPool({ async query(sql, params) {
@@ -159,7 +192,8 @@ test('skill sync refreshes same-version covers without downloading or changing p
     throw new Error(`Unexpected query: ${sql}`)
   } })
   const { routes, syncCenterSkills } = skillRoutes({
-    fetchCenterCatalog: async () => ({ items: [remote] }),
+    marketImages,
+    fetchCenterCatalog: async () => ({ items: await centerImages.catalog([remote], 'coverUrl', { body: { marketImages: true } }) }),
     fetchCenterPackage: async () => { downloads += 1; throw new Error('unexpected package download') },
   })
   const check = async () => {
@@ -168,19 +202,38 @@ test('skill sync refreshes same-version covers without downloading or changing p
     return res.body.data
   }
   let previousSignature
-  for (const coverUrl of ['https://center.example/uploads/first.png', 'https://center.example/uploads/second.png', '']) {
-    remote.coverUrl = coverUrl
+  let previousUrl
+  for (const suffix of ['first', 'second', '']) {
+    const bytes = suffix && Buffer.concat([png, Buffer.from(suffix)])
+    if (bytes) await writeFile(path.join(publishDir, 'skill.png'), bytes)
+    else remote.coverUrl = ''
     const status = await check()
     assert.equal(status.updateAvailable, true)
     assert.equal(status.updated, 1)
     assert.notEqual(status.signature, previousSignature)
     previousSignature = status.signature
     assert.deepEqual(await syncCenterSkills('admin'), { added: 0, updated: 1, removed: 0, skipped: 0, failed: [] })
-    assert.equal(local.cover_url, coverUrl)
+    assert.notEqual(local.cover_url, previousUrl)
+    if (bytes) {
+      assert.ok(local.cover_url.startsWith(agentBase + '/uploads/market-assets/'))
+      const image = await fetch(local.cover_url)
+      assert.equal(image.headers.get('content-type'), 'image/png')
+      assert.match(image.headers.get('cache-control'), /immutable/)
+      assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes)
+    } else assert.equal(local.cover_url, '')
+    previousUrl = local.cover_url
     assert.equal((await check()).updateAvailable, false)
     assert.equal((await syncCenterSkills('admin')).updated, 0)
   }
-  remote.coverUrl = 'https://center.example/uploads/retry.png'
+  assert.equal(imageDownloads, 2)
+  remote.coverUrl = sourceUrl
+  await writeFile(path.join(publishDir, 'skill.png'), png)
+  failDownload = true
+  const corrupt = await syncCenterSkills('admin')
+  assert.match(corrupt.failed[0].error, /摘要|格式/)
+  assert.equal(local.cover_url, '')
+  assert.equal((await check()).updateAvailable, true)
+  failDownload = false
   failCoverWrite = true
   const failed = await syncCenterSkills('admin')
   assert.equal(failed.updated, 0)
@@ -188,9 +241,13 @@ test('skill sync refreshes same-version covers without downloading or changing p
   assert.equal(local.cover_url, '')
   failCoverWrite = false
   assert.equal((await syncCenterSkills('admin')).updated, 1)
+  const mirroredUrl = local.cover_url
+  await rm(path.join(agentDir, 'market-assets', path.basename(mirroredUrl)))
+  assert.equal((await syncCenterSkills('admin')).updated, 0)
+  assert.deepEqual(await readFile(path.join(agentDir, 'market-assets', path.basename(mirroredUrl))), png)
   local.source_type = 'local'
   remote.coverUrl = ''
   assert.equal((await syncCenterSkills('admin')).skipped, 1)
-  assert.equal(local.cover_url, 'https://center.example/uploads/retry.png')
+  assert.equal(local.cover_url, mirroredUrl)
   assert.equal(downloads, 0)
 })

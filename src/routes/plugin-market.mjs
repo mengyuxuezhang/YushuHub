@@ -18,8 +18,8 @@ const ok = (res, data) => res.json({ success: true, data })
 const fail = (res, status, error) => res.status(status).json({ success: false, error })
 
 export function registerPluginMarketRoutes(app, market = pluginMarket, policy = clientProjectPolicy, options = {}) {
-  const { centerMode = false, fetchCatalog, fetchPackage, publicBaseUrl } = options
-  const sync = createPluginMarketSync({ market, fetchCatalog: centerMode ? null : fetchCatalog, fetchPackage })
+  const { centerMode = false, fetchCatalog, fetchPackage, publicBaseUrl, marketImages } = options
+  const sync = createPluginMarketSync({ market, fetchCatalog: centerMode ? null : fetchCatalog, fetchPackage, marketImages })
   const admin = '/api/plugin-market'
   const client = '/api/client/plugin-market'
   app.use([admin, client], (_req, res, next) => {
@@ -64,7 +64,7 @@ export function registerPluginMarketRoutes(app, market = pluginMarket, policy = 
     }))
     app.post('/api/center/curated-plugins/catalog', requireCenterAuth, endpoint(async (req, res) => {
       const catalog = await market.officialCatalog()
-      const presentations = publicMarketCatalogItems(catalog.map(item => item.presentation), 'iconUrl', req, publicBaseUrl)
+      const presentations = await publicMarketCatalogItems(catalog.map(item => item.presentation), 'iconUrl', req, publicBaseUrl, marketImages)
       const items = catalog.map((item, index) => ({ ...item, presentation: presentations[index] }))
       return ok(res, { items })
     }))

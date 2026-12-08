@@ -47,3 +47,36 @@ test('official plugin sync checks files before switching project visibility and 
   assert.deepEqual(await sync(), { enabled: true, total: 1 })
   assert.equal(downloads, previousDownloads)
 })
+
+test('plugin icon revisions replace presentation without another package download', async () => {
+  const release = await buildCuratedPluginPackage(path.resolve(import.meta.dirname, '../resources/curated-plugins/github'))
+  const item = { ...release.plugin, sha256: release.sha256, size: release.bytes.length, presentation: pluginPresentation('github') }
+  let official
+  let downloads = 0
+  let storedVersion
+  let failImage = false
+  const sync = createPluginMarketSync({
+    market: {
+      overview: async () => ({ versions: storedVersion ? [{ ...storedVersion, officialSync: Boolean(official), presentation: official?.presentation }] : [] }),
+      publish: async ({ plugin, sha256 }) => { storedVersion = { ...plugin, sha256 }; return true },
+      replaceOfficialCatalog: async ([entry]) => { official = entry },
+    },
+    fetchCatalog: async () => ({ items: [item] }),
+    fetchPackage: async () => { downloads++; return { archive: release.bytes.toString('base64') } },
+    marketImages: { sync: async presentation => {
+      if (failImage) throw new Error('image unavailable')
+      return `https://agent.example/uploads/market-assets/${presentation.marketImage}.png`
+    } },
+  })
+  item.presentation.marketImage = 'first'
+  assert.equal((await sync()).updated, 0)
+  item.presentation.marketImage = 'second'
+  failImage = true
+  assert.equal((await sync()).failed.length, 1)
+  assert.match(official.presentation.iconUrl, /first\.png$/)
+  failImage = false
+  assert.equal((await sync()).updated, 1)
+  assert.match(official.presentation.iconUrl, /second\.png$/)
+  assert.equal(official.version, item.version)
+  assert.equal(downloads, 1)
+})

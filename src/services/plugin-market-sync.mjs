@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { maxPluginArchiveBytes, pluginIdPattern, pluginVersionPattern, readCuratedPluginZip } from './curated-plugin-package.mjs'
 import { parsePluginPresentation } from './plugin-presentation.mjs'
 
-export function createPluginMarketSync({ market, fetchCatalog, fetchPackage }) {
+export function createPluginMarketSync({ market, fetchCatalog, fetchPackage, marketImages }) {
   let active
   return () => {
     if (!fetchCatalog || !fetchPackage) return Promise.resolve({ enabled: false, total: 0 })
@@ -12,9 +12,13 @@ export function createPluginMarketSync({ market, fetchCatalog, fetchPackage }) {
   async function sync() {
     const { items } = await fetchCatalog()
     if (!Array.isArray(items) || items.length > 1000) throw new Error('官方插件目录无效')
-    const installed = new Map((await market.overview({ includeWithdrawn: true })).versions.map(item => [item.id + '@' + item.version, item]))
+    const { versions } = await market.overview({ includeWithdrawn: true })
+    const installed = new Map(versions.map(item => [item.id + '@' + item.version, item]))
+    const previousIcons = new Map(versions.filter(item => item.officialSync).map(item => [item.id, item.presentation.iconUrl]))
     const received = new Set()
     const snapshot = []
+    const failed = []
+    let updated = 0
     for (const item of items) {
       if (!item || typeof item.id !== 'string' || !pluginIdPattern.test(item.id) || received.has(item.id)
         || typeof item.version !== 'string' || !pluginVersionPattern.test(item.version)
@@ -35,9 +39,17 @@ export function createPluginMarketSync({ market, fetchCatalog, fetchPackage }) {
       } else if (existing.status === 'draft' && !await market.publishVersion(item.id, item.version)) {
         throw new Error('官方插件版本不可用')
       }
+      if (marketImages) {
+        const previous = previousIcons.get(item.id)
+        presentation.iconUrl = await marketImages.sync(item.presentation, 'iconUrl').catch(error => {
+          failed.push({ pluginId: item.id, error: error.message })
+          return previous || ''
+        })
+        if (previous !== undefined && previous !== presentation.iconUrl) updated += 1
+      }
       snapshot.push({ id: item.id, version: item.version, presentation })
     }
     await market.replaceOfficialCatalog(snapshot)
-    return { enabled: true, total: snapshot.length }
+    return { enabled: true, total: snapshot.length, ...(marketImages && { updated, failed }) }
   }
 }
