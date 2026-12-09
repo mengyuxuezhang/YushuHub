@@ -37,7 +37,7 @@ test('historical Seedream records are ordinary configuration, while managed audi
   }
   assert.equal(isSystemManagedModelId(SYSTEM_IMAGE_MODEL_ID), false)
   assert.equal(isSystemManagedModelId(SYSTEM_AUDIO_MODEL_ID), true)
-  for (const id of [SYSTEM_AUDIO_PROVIDER_ID, SYSTEM_AUDIO_MODEL_ID, SYSTEM_AUDIO_PRICING_ID, SYSTEM_AUDIO_ACCOUNT_ID]) assert.throws(() => assertNotSystemImageRecord(id), /系统内置音频配置/)
+  for (const id of [SYSTEM_AUDIO_PROVIDER_ID, SYSTEM_AUDIO_MODEL_ID, SYSTEM_AUDIO_PRICING_ID, SYSTEM_AUDIO_ACCOUNT_ID]) assert.throws(() => assertNotSystemImageRecord(id), /系统内置配置，不允许删除/)
   assert.equal(isSystemImageRecordId('normal-provider'), false)
   assert.equal(isSystemImageRecordId(''), false)
   assert.doesNotThrow(() => assertNotSystemImageRecord('normal-provider', '该服务商'))

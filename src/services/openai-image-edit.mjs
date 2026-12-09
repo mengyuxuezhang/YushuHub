@@ -21,12 +21,12 @@ function invalid(message) {
   return Object.assign(new Error(message), { statusCode: 400, code: 'IMAGE_TASK_INPUT_INVALID' })
 }
 
-export function buildOpenAiEditForm(fields, referenceImages) {
+export function buildOpenAiEditForm(fields, referenceImages, imageField) {
   const files = referenceImages.map(referenceFile)
   if (files.reduce((total, file) => total + file.bytes.length, 0) > MAX_BATCH_BYTES) throw invalid('参考图总大小过大，请压缩后重试')
   const body = new FormData()
   for (const [key, value] of Object.entries(fields)) body.set(key, String(value))
-  const field = files.length === 1 ? 'image' : 'image[]'
+  const field = imageField || (files.length === 1 ? 'image' : 'image[]')
   for (const file of files) body.append(field, new Blob([file.bytes], { type: 'image/' + file.format }), file.name)
   return body
 }

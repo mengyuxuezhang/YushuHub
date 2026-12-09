@@ -1,11 +1,14 @@
 // Explicit provider capabilities, independent of the upstream model name.
 const invalid = message => Object.assign(new Error(message), { statusCode: 400, code: 'IMAGE_SPEC_INVALID' })
-export const IMAGE_SPEC_TEMPLATES = Object.freeze({
-  openai: { adapter: 'openai', defaultSize: '1024x1024', quality: '', usage: 'none', maxReferences: 0, specs: [
+const openai = { adapter: 'openai', defaultSize: '1024x1024', quality: '', usage: 'none', maxReferences: 0, specs: [
     { size: '1024x1024', resolution: '1K', aspectRatio: '1:1' },
     { size: '1536x1024', resolution: '1.5K', aspectRatio: '3:2' },
     { size: '1024x1536', resolution: '1.5K', aspectRatio: '2:3' },
-  ] },
+  ] }
+
+export const IMAGE_SPEC_TEMPLATES = Object.freeze({
+  openai,
+  'gpt-image-2.6': { ...openai, maxReferences: 8, editEndpointPath: '/images/edits', editImageField: 'image' },
   seedream: { adapter: 'seedream', defaultSize: '2K', quality: '', usage: 'none', maxReferences: 10, specs: [
     { size: '1K', resolution: '1K', aspectRatio: 'auto' }, { size: '1.5K', resolution: '1.5K', aspectRatio: 'auto' }, { size: '2K', resolution: '2K', aspectRatio: 'auto' },
   ] },
@@ -46,6 +49,8 @@ export function normalizeImageSpecs(input) {
     : ''
   if (input.adapter === 'openai' && maxReferences > 0 &&
       (editEndpointPath.length > 200 || !/^(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)+$/.test(editEndpointPath))) throw invalid('请填写服务商基址下的图片编辑端点路径，例如 /images/edits')
+  const editImageField = editEndpointPath ? (input.editImageField ?? '') : ''
+  if (!['', 'image', 'image[]'].includes(editImageField)) throw invalid('请选择有效的参考图上传字段')
   const quality = String(input.quality || '')
   if (!['', 'auto', 'low', 'medium', 'high', 'standard', 'hd'].includes(quality)) throw invalid('默认质量无效')
   if (input.adapter === 'seedream' && quality) throw invalid('Seedream模板不发送quality参数，请保持上游默认质量')
@@ -53,7 +58,7 @@ export function normalizeImageSpecs(input) {
   if (!['none', 'openai'].includes(usage)) throw invalid('Token用量协议无效')
   const tokenBudget = { input: Number(input.tokenBudget?.input ?? 32768), output: Number(input.tokenBudget?.output ?? 32768) }
   if (Object.values(tokenBudget).some(n => !Number.isSafeInteger(n) || n < 1 || n > 1000000)) throw invalid('单次Token预占上限无效')
-  return { version: 1, template: String(input.template || 'custom').slice(0, 32), adapter: input.adapter, defaultSize, specs, maxReferences, ...(editEndpointPath ? { editEndpointPath } : {}), quality, usage, tokenBudget }
+  return { version: 1, template: String(input.template || 'custom').slice(0, 32), adapter: input.adapter, defaultSize, specs, maxReferences, ...(editEndpointPath ? { editEndpointPath } : {}), ...(editImageField ? { editImageField } : {}), quality, usage, tokenBudget }
 }
 export function configuredImageSpecs(config) {
   const data = typeof config === 'string' ? JSON.parse(config || '{}') : config || {}

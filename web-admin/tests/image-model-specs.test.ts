@@ -24,6 +24,16 @@ it('loads model-specific defaults and emits explicit specs for the parent model 
   expect(saveModelCapability).not.toHaveBeenCalled()
   expect(document.body.textContent).toContain('与模型配置一并保存')
 })
+it('applies the Image 2.6 edit settings and lets the administrator change the multipart field', async () => {
+  const changed = vi.fn()
+  mount(ImageModelSpecEditor, { onChange: changed })
+  await change(select('快速模板'), 'gpt-image-2.6')
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({
+    adapter: 'openai', maxReferences: 8, editEndpointPath: '/images/edits', editImageField: 'image',
+  }))
+  await change(select('参考图上传字段'), 'image[]')
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ editImageField: 'image[]' }))
+})
 it('image pricing exposes three modes, configured resolution rows and optional token detail without reference surcharge',async()=>{
   const form=reactive({sourcePlanId:'',capabilityId:'cap',status:'enabled',consumptionMultiplier:1,components:imagePricingComponents(capability,'request')})
   mount(PricingPlanDrawer,{open:true,saving:false,form,capabilities:[capability],selectedCapability:capability,meterOptions:[],meterLabels,membershipOptions:[{id:'vip',name:'验收套餐',usable:true,unitPriceCny:0.1,package:{name:'验收',price:10,bonusPoints:100}}]})

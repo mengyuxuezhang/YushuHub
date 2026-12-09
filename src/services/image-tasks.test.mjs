@@ -125,6 +125,25 @@ test('OpenAI edits use the per-model endpoint and multipart files without changi
   assert.equal(h.calls[0].url, 'https://provider.example/v1/images/generations')
   assert.equal(h.calls[0].init.headers['content-type'], 'application/json')
 })
+test('Image 2.6 sends eight ordered image files and rejects a ninth before reserving points', async () => {
+  const h = fixture()
+  Object.assign(h.imageConfig, imageSpecTemplate('gpt-image-2.6'))
+  h.plan.components = [{ ...h.plan.components[0], meter: 'request', phase: 'request', dimensions: {} }]
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jY6sAAAAASUVORK5CYII='
+  const references = Array(8).fill(png)
+  const request = { ...input, model: 'gpt-image-2.6-sunburst-c', referenceImages: references }
+  await assert.rejects(h.service.submit(user, { ...request, referenceImages: [...references, png] }), /最多 8 张/)
+  assert.equal(h.count(), 0)
+  assert.equal(h.balance(), 100)
+  const task = publicImageTask(await h.service.submit(user, request))
+  assert.equal(h.calls[0].url, 'https://provider.example/v1/images/edits')
+  const form = h.calls[0].init.body
+  assert.equal(form.get('model'), request.model)
+  assert.deepEqual(form.getAll('image').map(file => file.name), references.map((_, index) => `reference-${index + 1}.png`))
+  assert.equal(form.getAll('image[]').length, 0)
+  assert.equal(task.result.usage.input_images, 8)
+  assert.equal(task.settledPoints, 10)
+})
 test('client price, credentials and arbitrary endpoints cannot enter image tasks', () => {
   for (const key of ['apiKey', 'endpoint', 'points', 'estimatedUsage']) assert.throws(() => normalizeImageTask({ ...input, [key]: 'forged' }), /字段/)
 })

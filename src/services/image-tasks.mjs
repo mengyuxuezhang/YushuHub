@@ -23,12 +23,13 @@ export function normalizeImageTask(input) {
 export function imageTaskPayload(request, model, config) {
   if (!config) throw fail('请先配置模型生成规格', 409, 'IMAGE_SPEC_REQUIRED')
   const spec = selectImageSpec(config, request.size.pixels || request.size.tier)
-  if (request.referenceImages.length > config.maxReferences) throw fail('此模型不支持当前参考图数量')
+  if (request.referenceImages.length && !config.maxReferences) throw fail('此模型不支持参考图，请选择支持图生图的模型')
+  if (request.referenceImages.length > config.maxReferences) throw fail(`参考图数量超过此模型的上限（最多 ${config.maxReferences} 张）`)
   const resolved = { ...request, size: { tier: spec.size.includes('x') ? '' : spec.size, pixels: spec.size.includes('x') ? spec.size : '' } }
   if (config.adapter === 'seedream') return buildUpstreamImagePayload(resolved, model)
   if (request.watermark) throw fail('此模型未声明水印参数')
   const fields = { model, prompt: request.prompt, size: spec.size, n: 1, ...(config.quality ? { quality: config.quality } : {}) }
-  return request.referenceImages.length ? buildOpenAiEditForm(fields, request.referenceImages) : fields
+  return request.referenceImages.length ? buildOpenAiEditForm(fields, request.referenceImages, config.editImageField) : fields
 }
 
 async function boundedJson(response) {

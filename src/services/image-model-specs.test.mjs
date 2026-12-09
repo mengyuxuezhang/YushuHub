@@ -25,6 +25,14 @@ test('reference protocol is explicit and not guessed from a model name',()=> {
   }
   assert.equal(normalizeImageSpecs({...config(),maxReferences:0,editEndpointPath:'/images/edits'}).editEndpointPath,undefined)
 })
+test('Image 2.6 edit preset keeps the documented endpoint, 8 references and repeated image field', () => {
+  const preset = normalizeImageSpecs(imageSpecTemplate('gpt-image-2.6'))
+  assert.equal(preset.maxReferences, 8)
+  assert.equal(preset.editEndpointPath, '/images/edits')
+  assert.equal(preset.editImageField, 'image')
+  assert.equal(normalizeImageSpecs({ ...preset, maxReferences: 0 }).editImageField, undefined)
+  assert.throws(() => normalizeImageSpecs({ ...preset, editImageField: 'prompt' }), /上传字段/)
+})
 test('migration only materializes missing defaults, preserving endpoints and parameters',async()=> {
   const calls=[]
   const pool={query:async(sql,values)=>{calls.push({sql,values});return sql.startsWith('SELECT') ? [[{id:'old',model_id:'doubao-seedream-5-0-pro-260628',config_json:{endpoints:{submit:'/custom'},parameters:{keep:true}}}]] : [{}]}}
