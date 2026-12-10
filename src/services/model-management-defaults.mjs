@@ -24,14 +24,18 @@ export async function ensureAutomaticUpstreamAccount(connection, {
       WHERE id=? AND provider_id=? AND organization_id=? LIMIT 1`, [preferredAccountId, providerId, organizationId])
     if (preferred) return preferred.id
   }
-  const [[bound]] = await connection.query(`SELECT c.upstream_account_id AS id FROM ai_model_task_capabilities c
+  const [[bound]] = await connection.query(`SELECT a.id FROM ai_model_task_capabilities c
     JOIN ai_provider_models m ON m.id=c.provider_model_id
-    WHERE m.provider_id=? AND c.organization_id=? AND c.upstream_account_id IS NOT NULL
+    JOIN ai_model_upstream_accounts a ON a.id=c.upstream_account_id
+      AND a.provider_id=m.provider_id AND a.organization_id=c.organization_id
+    WHERE m.provider_id=? AND c.organization_id=?
     ORDER BY (c.protocol_adapter='minimax.t2a') DESC,c.created_at ASC LIMIT 1`, [providerId, organizationId])
   if (bound?.id) return bound.id
-  const [[keyAccount]] = await connection.query(`SELECT upstream_account_id AS id FROM ai_model_provider_keys
-    WHERE provider_id=? AND organization_id=? AND owner_user_id=? AND upstream_account_id<>''
-    ORDER BY created_at ASC LIMIT 1`, [providerId, organizationId, ownerUserId])
+  const [[keyAccount]] = await connection.query(`SELECT a.id FROM ai_model_provider_keys k
+    JOIN ai_model_upstream_accounts a ON a.id=k.upstream_account_id
+      AND a.provider_id=k.provider_id AND a.organization_id=k.organization_id
+    WHERE k.provider_id=? AND k.organization_id=? AND k.owner_user_id=?
+    ORDER BY k.created_at ASC LIMIT 1`, [providerId, organizationId, ownerUserId])
   if (keyAccount?.id) return keyAccount.id
   const id = automaticAccountId(providerId, organizationId, ownerUserId)
   await connection.query(`INSERT INTO ai_model_upstream_accounts
