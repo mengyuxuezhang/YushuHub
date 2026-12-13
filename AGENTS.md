@@ -6,6 +6,8 @@
 
 YushuHub 是管理端的唯一主研发仓库。开始工作先阅读 README.md、CONTRIBUTING.md、docs/DEVELOPMENT.md 和 docs/RELEASING.md，fetch origin，从最新 origin/master 创建分支。
 
+AI 接手先按 [开发指南](docs/DEVELOPMENT.md#变更归类与交接) 区分共用模型服务和本站业务。改动共用服务时加跑 `npm run test:shared`，记录兼容性和回归结果。管理端独立发布。
+
 1. 本仓库只维护管理端，禁止加入桌面端源码、私有运行时、内部运维记录、真实凭据和客户数据。
 2. cloud/ai-admin/server.mjs 只负责启动、依赖组装和路由注册；新业务进入 src/services、src/routes 和 src/repositories 对应领域。
 3. 正常前端开发进入 web-admin/src，web/js/admin.js 属于旧版，仅修复阻断缺陷；保持领域模块划分。
