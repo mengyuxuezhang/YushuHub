@@ -15,6 +15,14 @@
 
 ## 验证
 
+### 离线验证共用模型服务
+
+在仓库根目录安装依赖后执行 `npm run test:shared`。用例通过固定样例和模拟响应验证协议登记、任务分发、推理参数、图像规格、Token 缓存、积分与成本、按输出尺寸计费和语音用量。无需启动服务、连接数据库、配置供应商密钥或调用付费接口。
+
+只验证跨模块输入输出时执行 `node --test src/services/shared-contract.test.mjs`，这组用例也随 `npm run check` 运行。调整 `src/services` 的协议、单位或计费字段时，应同步维护合同用例并核对实际调用方的兼容性。示例单价仅用于验证算术。离线测试不验证供应商连通性、真实报价或持久化账务。
+
+### 完整回归
+
 执行 npm run check 检查后端语法和基础回归；根据修改领域运行 package.json 中相应测试。集成测试使用独立数据库。名称包含 live 或 e2e 的脚本可能调用外部服务、消耗额度或写入数据，运行前阅读脚本并配置隔离环境。
 
 前端执行 npm run admin:install、npm run admin:typecheck、npm run admin:test、npm run admin:architecture 和 npm run admin:build。构建会更新 web/admin-v2，需连同源码提交。npm run admin:dev 启动开发服务，API 代理指向本地后端。
