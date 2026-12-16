@@ -7,6 +7,9 @@ export function createDeploymentClient({ store, centerUrl, instanceId, publicUrl
   if (base && (base.username || base.password || base.protocol !== 'https:' && !(process.env.NODE_ENV === 'test' && base.hostname === '127.0.0.1'))) throw new Error('License center requires HTTPS')
   const metadata = g => ({ id: g.id, businessId: g.businessId || g.id, name: g.name, domain: g.domain, modelMode: g.modelMode, expiresAt: g.expiresAt, version: g.version })
   let refreshing
+  // Permission checks run serially. Back off after a failed refresh without
+  // advancing checkedAt or extending the lifetime of the signed certificate.
+  let retryAfter = 0
   const verify = certificate => {
     const grant = verifyClaims(certificate, { keys: publicKeys, audience: 'deployment', instanceId, now: now() })
     if (grant.level !== 1 || grant.hierarchy !== 'single' || grant.domain !== new URL(publicUrl).origin || !['custom', 'fixed'].includes(grant.modelMode)) throw failure('BINDING_MISMATCH', '授权主体或域名不符', 403)
@@ -22,6 +25,10 @@ export function createDeploymentClient({ store, centerUrl, instanceId, publicUrl
   async function refresh(force = false) {
     const state = await store.read()
     if (!state.credential || !force && now() - state.checkedAt < 60_000) return state
+    if (!force && now() < retryAfter && !state.rejected && state.certificate) {
+      verify(state.certificate)
+      return { ...state, stale: true }
+    }
     if (refreshing) return refreshing
     refreshing = (async () => {
       try {
@@ -29,11 +36,14 @@ export function createDeploymentClient({ store, centerUrl, instanceId, publicUrl
         if (reply.grants?.length !== 1) throw failure('INVALID_LICENSE', '中心须返回单主体授权', 403)
         const certificate = reply.grants[0].certificate, grant = verify(certificate)
         if (grant.id !== state.rootId || reply.grants[0].version !== grant.version) throw failure('BINDING_MISMATCH', '续期不可替换经营主体', 403)
-        return await store.transaction(s => Object.assign(s, { certificate, metadata: metadata(grant), checkedAt: now(), rejected: false }))
+        const updated = await store.transaction(s => Object.assign(s, { certificate, metadata: metadata(grant), checkedAt: now(), rejected: false }))
+        retryAfter = 0
+        return updated
       } catch (error) {
         if ([401, 403].includes(error.statusCode)) { await store.transaction(s => Object.assign(s, { certificate: null, rejected: true, checkedAt: now() })); throw error }
         if (state.rejected || !state.certificate) throw error
-        verify(state.certificate)
+        const grant = verify(state.certificate)
+        retryAfter = Math.min(grant.exp, now() + 30_000)
         return { ...state, stale: true }
       } finally { refreshing = null }
     })()
