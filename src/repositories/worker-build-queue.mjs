@@ -1,3 +1,21 @@
+import { redactPublicBuildLog } from '../utils/build-log-redaction.mjs'
+
+// Check ownership and append in the same statement. Do not hydrate brand_json
+// for log messages or replace chunks written by concurrent workers.
+export async function appendWorkerLog(database, id, workerId, chunk) {
+  const log = redactPublicBuildLog(String(chunk || '').slice(-120000))
+  const [result] = await database.query(
+    `UPDATE ai_builds SET log = RIGHT(CONCAT(COALESCE(log, ''), ?), 120000)
+     WHERE id = ? AND BINARY claimed_by = BINARY ? AND status = 'running'`,
+    [log, id, workerId],
+  )
+  if (result.affectedRows) return 200
+  const [[row]] = await database.query('SELECT claimed_by, status FROM ai_builds WHERE id = ?', [id])
+  if (!row) return 404
+  if (row.claimed_by !== workerId) return 403
+  return row.status === 'running' ? 200 : 409
+}
+
 // A legacy combined build may write artifacts for both platforms.
 const hasEarlierConflictingBuild = `EXISTS (
   SELECT 1 FROM ai_builds prior

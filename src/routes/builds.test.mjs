@@ -4,6 +4,7 @@ import test from 'node:test'
 import { isCenterDelegatedBuild, registerBuildRoutes } from './builds.mjs'
 import { normalizeAndroidSourceVersion } from '../services/build-target.mjs'
 import { setPool } from '../db/pool.mjs'
+import { waitForDatabase } from '../db/readiness.mjs'
 
 function publishHandler(deps) {
   const routes = new Map()
@@ -42,7 +43,33 @@ function responseRecorder() {
   }
 }
 
-test('worker logs and completion acknowledge status without returning the full build', async () => {
+test('database startup waits for a delayed MySQL listener but fails on bad credentials', async () => {
+  const delays = []
+  let count = 0
+  await waitForDatabase({ query: async sql => {
+    assert.equal(sql, 'SELECT 1')
+    if (++count <= 6) throw Object.assign(new Error(), { code: 'ECONNREFUSED' })
+  } }, async ms => delays.push(ms))
+  assert.deepEqual(delays, [1000, 2000, 3000, 4000, 5000, 5000])
+  await assert.rejects(waitForDatabase({ query: async () => {
+    throw Object.assign(new Error(), { code: 'ER_ACCESS_DENIED_ERROR' })
+  } }), { code: 'ER_ACCESS_DENIED_ERROR' })
+})
+
+test('worker log rejects unknown, reassigned and finished jobs without touching the worker', async t => {
+  t.after(() => setPool(null))
+  let row
+  setPool({ query: async sql => sql.startsWith('UPDATE') ? [{ affectedRows: 0 }] : [row ? [row] : []] })
+  const handler = postHandler('/api/worker/builds/:id/log', { touchWorker: assert.fail })
+  for (const [owner, status, expected] of [[null, null, 404], ['other', 'running', 403], ['self', 'failed', 409]]) {
+    row = owner ? { claimed_by: owner, status } : null
+    const res = responseRecorder()
+    await handler({ params: { id: 'test' }, headers: {}, body: { workerId: 'self', chunk: 'x' } }, res)
+    assert.equal(res.statusCode, expected)
+  }
+})
+
+test('worker logs and completion acknowledge status without returning the full build', async t => {
   let build = { id: 'build-1', claimedBy: 'worker-1', status: 'running', target: 'android',
     brand: { logoUrl: 'data:image/png;base64,' + 'a'.repeat(2_000_000) } }
   let updates = 0
@@ -56,6 +83,15 @@ test('worker logs and completion acknowledge status without returning the full b
   const complete = postHandler('/api/worker/builds/:id/complete', deps)
   const request = { params: { id: build.id }, headers: {}, body: { workerId: build.claimedBy, chunk: 'build log' } }
   const res = responseRecorder()
+  t.after(() => setPool(null))
+  setPool({ query: async (sql, params) => {
+    assert.match(sql, /UPDATE ai_builds SET log = RIGHT\(CONCAT/)
+    assert.match(sql, /BINARY claimed_by = BINARY \? AND status = 'running'/)
+    assert.doesNotMatch(sql, /SELECT|brand_json/i)
+    assert.deepEqual(params, ['build log', build.id, build.claimedBy])
+    build.log = params[0]
+    return [{ affectedRows: 1 }]
+  } })
   await log(request, res)
   assert.deepEqual(res.body, { success: true, data: { id: build.id, status: 'running' } })
   assert.equal(build.log, 'build log')

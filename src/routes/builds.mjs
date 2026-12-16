@@ -21,7 +21,7 @@ import { resolvePublicUrlsForRequest } from '../utils/public-url.mjs'
 import { annotateWorkerSourceStatus, isManagedWorkerId, resolveWorkerHeartbeatBuildId } from '../services/worker-scheduling.mjs'
 import { buildStatusColumns, compactBuildStatus } from '../services/build-status-view.mjs'
 import { privateUploadField, validateUploadGrant } from '../services/direct-build-artifacts.mjs'
-import { failUnacknowledgedWorkerBuild } from '../repositories/worker-build-queue.mjs'
+import { appendWorkerLog, failUnacknowledgedWorkerBuild } from '../repositories/worker-build-queue.mjs'
 
 export function isCenterDelegatedBuild(build) {
   return Boolean(String(build?.centerSupplierId || '').trim())
@@ -501,19 +501,14 @@ export function registerBuildRoutes(app, deps) {
   app.post('/api/worker/builds/:id/log', requireWorkerAuth, async (req, res) => {
     try {
       const workerId = readWorkerId(req)
-      const current = await findBuildById(req.params.id)
-      if (!current) {
-        res.status(404).json({ success: false, error: '构建任务不存在' })
+      const code = await appendWorkerLog(db(), req.params.id, workerId, req.body?.chunk)
+      if (code !== 200) {
+        const error = { 404: '构建任务不存在', 403: '该构建任务不属于当前 worker', 409: '构建任务已停止' }[code]
+        res.status(code).json({ success: false, error })
         return
       }
-      if (current.claimedBy !== workerId) {
-        res.status(403).json({ success: false, error: '该构建任务不属于当前 worker' })
-        return
-      }
-      const build = await appendBuildLog(req.params.id, String(req.body?.chunk || ''))
       await touchWorker(workerId, { status: 'online', currentBuildId: req.params.id })
-      // Workers only need acknowledgement. A build can embed multi-megabyte brand assets.
-      res.json({ success: true, data: { id: current.id, status: build?.status ?? current.status } })
+      res.json({ success: true, data: { id: req.params.id, status: 'running' } })
     } catch (err) {
       res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
     }

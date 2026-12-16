@@ -4,6 +4,7 @@ import { consolidatePricingPlans } from '../services/pricing-current-plan-migrat
 import crypto from 'node:crypto'
 import mysql from 'mysql2/promise'
 import { databasePoolLimit } from './pool.mjs'
+import { waitForDatabase } from './readiness.mjs'
 import { migrateVendorCosts } from '../services/vendor-cost.mjs'
 import { migrateUserUsagePermissions } from '../services/user-usage-permissions.mjs'
 
@@ -327,6 +328,7 @@ export async function initDatabase(options = {}) {
     namedPlaceholders: true,
     enableKeepAlive: true,
   })
+  await waitForDatabase(pool)
   const [[existingOrganizations]] = await pool.query('SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?', [DB_NAME, 'ai_organizations'])
   if (Number(existingOrganizations.n)) {
     const [[secondLevel]] = await pool.query('SELECT COUNT(*) n FROM ai_organizations WHERE agent_level=2')
@@ -604,6 +606,7 @@ export async function initDatabase(options = {}) {
   await ensureColumn('ai_builds', 'remote_build_id', 'VARCHAR(64) NULL AFTER brand_json')
   await ensureColumn('ai_builds', 'center_supplier_id', 'VARCHAR(80) NULL AFTER remote_build_id')
   await ensureColumn('ai_builds', 'center_local_build_id', 'VARCHAR(64) NULL AFTER center_supplier_id')
+  await ensureIndex('ai_builds', 'idx_builds_center_local', 'ADD INDEX idx_builds_center_local (center_supplier_id, center_local_build_id)')
   await ensureColumn('ai_users', 'max_projects', 'INT NOT NULL DEFAULT 0 AFTER status')
   await ensureColumn('ai_users', 'max_builds', 'INT NOT NULL DEFAULT 0 AFTER max_projects')
   await ensureColumn('ai_users', 'role_template_id', 'VARCHAR(64) NOT NULL DEFAULT "" AFTER role')
