@@ -675,6 +675,7 @@ export async function initDatabase(options = {}) {
   await ensureColumn('ai_platform_settings', 'smtp_pass', 'TEXT NULL AFTER smtp_user')
   await ensureColumn('ai_platform_settings', 'smtp_from_name', 'VARCHAR(120) NOT NULL DEFAULT "Agent AI" AFTER smtp_pass')
   await ensureColumn('ai_platform_settings', 'smtp_from_email', 'VARCHAR(255) NOT NULL DEFAULT "" AFTER smtp_from_name')
+  await ensureColumn('ai_platform_settings', 'client_remote_relay_enabled', 'TINYINT(1) NULL DEFAULT NULL')
   await pool.query(
     `INSERT IGNORE INTO ai_platform_settings (id, system_name, system_subtitle, login_title, login_subtitle, primary_color, logo_text)
      VALUES ('platform', ?, ?, ?, ?, ?, ?)`,

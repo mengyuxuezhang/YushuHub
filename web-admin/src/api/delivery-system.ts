@@ -68,6 +68,8 @@ export const finishBuild = (id: string) =>
 export const publishBuild = (id: string, platform: 'desktop' | 'android' = 'desktop') =>
   api<any>(`/api/builds/${encodeURIComponent(id)}/publish`, json({ platform }));
 export const getSettings = () => api<any>("/api/platform-settings");
+export const setRemoteRelay = (enabled: boolean) =>
+  api<{ enabled: boolean }>("/api/platform-settings/remote-relay", json({ enabled }));
 export const saveSettings = (input: Record<string, unknown>) =>
   api<any>("/api/platform-settings", json(input));
 export const testSmtp = (email: string) =>

@@ -7,12 +7,44 @@ import { buildClientModeLabel, buildExecutionLabel, buildReleaseLabel } from '@/
 import { deliverySearchValues, useDeliverySystem } from '@/composables/delivery/useDeliverySystem'
 import BuildTable from '@/components/delivery/BuildTable.vue'
 import BuildLogDrawer from '@/components/delivery/BuildLogDrawer.vue'
+import DeliverySystemView from '@/views/delivery/DeliverySystemView.vue'
 import { createPinia } from 'pinia'
 import { createApp, h, nextTick, ref } from 'vue'
 
 const ok = (data: unknown) => Promise.resolve(new Response(JSON.stringify({ success: true, data }), { status: 200, headers: { 'content-type': 'application/json' } }))
 
 describe('delivery and system API contracts', () => {
+  it('saves remote collaboration independently, prevents duplicate changes and rolls back failed saves', async () => {
+    let resolveSave!: (value: Response) => void
+    const save = vi.fn((_body: unknown) => Promise.reject<Response>(new Error('network error')))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveSave = resolve }))
+    const f = vi.spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+      if (url === '/api/license') return ok(null)
+      if (url === '/api/platform-settings') return ok({ remoteRelayEnabled: true, systemName: 'Example' })
+      if (url === '/api/platform-settings/remote-relay' && options?.method === 'POST') return save(JSON.parse(String(options.body)))
+      throw new Error('unexpected request')
+    })
+    const app = createApp(DeliverySystemView, { section: 'settings' }).use(createPinia())
+    const host = document.createElement('div')
+    app.mount(host)
+    try {
+      const toggle = () => host.querySelector<HTMLButtonElement>('[role=switch]')!
+      await vi.waitFor(() => expect(toggle()?.getAttribute('aria-checked')).toBe('true'))
+      toggle().click()
+      await nextTick()
+      expect(toggle().disabled).toBe(true)
+      toggle().click()
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(save).toHaveBeenCalledWith({ enabled: false })
+      resolveSave(await ok({ enabled: false }))
+      await vi.waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('false'))
+      toggle().click()
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+      expect(save).toHaveBeenLastCalledWith({ enabled: true })
+      await vi.waitFor(() => expect(toggle().disabled).toBe(false))
+      expect(toggle().getAttribute('aria-checked')).toBe('false')
+    } finally { app.unmount(); f.mockRestore() }
+  })
   it('opts into complete histories only for the timeline reads', async () => {
     const f = vi.spyOn(globalThis, 'fetch').mockImplementation(() => ok({}))
     await getAgentSourceVersion(true)

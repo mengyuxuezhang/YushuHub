@@ -8,6 +8,91 @@ import express from 'express'
 import { setAuthDependencies } from '../middleware/auth.mjs'
 import { createClientRemoteRelay } from '../services/client-remote-relay.mjs'
 import { registerClientRemoteRelayRoutes } from './client-remote-relay.mjs'
+import { registerSystemRoutes } from './platform-settings.mjs'
+import { createRemoteRelaySettings } from '../services/remote-relay-settings.mjs'
+
+test('relay starts enabled, respects explicit legacy settings and persists only successful changes', async () => {
+  let stored = null
+  let failed = false
+  const database = () => ({ query: async (sql, params) => {
+    if (sql.startsWith('SELECT')) return [[{ client_remote_relay_enabled: stored }]]
+    assert.match(sql, /INSERT INTO ai_platform_settings/)
+    if (failed) throw new Error('offline')
+    stored = params[0]
+  } })
+  async function start(initial) {
+    const settings = createRemoteRelaySettings({ database, initial, relay: createClientRemoteRelay() })
+    await settings.load()
+    return settings
+  }
+  assert.equal((await start('')).enabled, true)
+  const setting = await start('0')
+  assert.equal(setting.enabled, false)
+  await setting.save(true)
+  assert.equal((await start('0')).enabled, true)
+  await assert.rejects(setting.save('false'))
+  failed = true
+  await assert.rejects(setting.save(false))
+  assert.equal(setting.enabled, true)
+  failed = false
+  await setting.save(false)
+  assert.equal((await start('1')).enabled, false)
+})
+
+test('admin switch applies live across brands, keeps owners isolated and invalidates pending work', async () => {
+  const relay = createClientRemoteRelay()
+  const settings = createRemoteRelaySettings({ database: () => ({ query: async () => [[]] }), relay, initial: '' })
+  await settings.load()
+  const app = express()
+  app.use(express.json())
+  setAuthDependencies({
+    getUserBySession: async req => ({ id: 'admin', role: req.headers.role || 'admin' }),
+    getEffectivePermissionKeys: async user => user.role === 'admin' ? ['platform_settings.manage'] : [],
+    getSupplierLicense: async () => ({ verified: true, allowPlatformSettings: true }),
+    getEndUserByToken: async token => ({ id: token === 'another' ? 'other' : 'user', status: 'enabled', clientProjectId: token === 'b' ? 'b' : 'a' }),
+  })
+  registerSystemRoutes(app, { remoteRelaySettings: settings })
+  registerClientRemoteRelayRoutes(app, { assertAccess: async () => {} }, relay, '', settings)
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  const base = `http://127.0.0.1:${server.address().port}/api/`
+  const change = (enabled, role = 'admin') => fetch(base + 'platform-settings/remote-relay', {
+    method: 'POST', headers: { 'content-type': 'application/json', role }, body: JSON.stringify({ enabled }),
+  })
+  async function post(route, body, token = 'a', extra = {}) {
+    const res = await fetch(base + 'client/remote-desktop/v1/' + route, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token,
+        'x-agent-project-id': token === 'b' ? 'b' : 'a', ...extra }, body: JSON.stringify(body),
+    })
+    return { status: res.status, ...await res.json() }
+  }
+  try {
+    assert.equal((await change(false, 'agent')).status, 403)
+    assert.equal((await change('false')).status, 400)
+    const a = { fingerprint: 'a'.repeat(64) }, b = { fingerprint: 'b'.repeat(64) }
+    const offer = await post('offers', a)
+    assert.equal(offer.status, 200)
+    assert.equal((await post('offers', b, 'b')).status, 200)
+    assert.equal((await post('claims', a, 'b')).status, 404)
+    assert.equal((await post('claims', a, 'another')).status, 404)
+    assert.equal((await post('claims', a)).status, 200)
+    const pair = 'pairs/' + offer.data.pairId + '/'
+    const take = () => post(pair + 'take', {}, 'a', { 'x-remote-host-key': offer.data.hostKey })
+    assert.equal((await take()).status, 200)
+    const packet = { requestId: randomUUID(), ciphertext: 'opaqueData' }
+    assert.equal((await post(pair + 'requests', packet)).status, 200)
+    assert.equal((await change(false)).status, 200)
+    assert.equal((await post('offers', a)).code, 'REMOTE_RELAY_DISABLED')
+    assert.equal((await post('claims', b, 'b')).status, 503)
+    assert.equal((await take()).status, 503)
+    assert.equal((await post(pair + 'requests', packet)).status, 503)
+    assert.equal((await change(true)).status, 200)
+    assert.equal((await post('claims', b, 'b')).status, 404)
+    assert.equal((await take()).data.request, null)
+    assert.equal((await change(false)).status, 200)
+    assert.equal((await post(pair + 'disconnect', {})).status, 200)
+  } finally { server.close() }
+})
 
 test('named pairings survive restart, recover presence and persist revocation per account', () => {
   const directory = mkdtempSync(join(tmpdir(), 'desktop-relay-test-'))

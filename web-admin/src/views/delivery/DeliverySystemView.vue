@@ -13,6 +13,7 @@ import ProjectList from "@/components/delivery/ProjectList.vue";
 import UpdatePanel from "@/components/delivery/UpdatePanel.vue";
 import WorkerPanel from "@/components/delivery/WorkerPanel.vue";
 import BuildCenterLicense from "@/components/delivery/BuildCenterLicense.vue";
+import RemoteRelayPanel from "@/components/delivery/RemoteRelayPanel.vue";
 import { useDeliverySystem, type DeliverySection } from "@/composables/delivery/useDeliverySystem";
 
 const props = defineProps<{ section: DeliverySection }>();
@@ -23,7 +24,7 @@ const meta = {
   projects: ["AI 项目", "客户端身份、品牌和构建入口"],
   builds: ["构建发布", "测试构建、日志和版本推送"],
   workers: ["构建机", "Agent 最新版本、历史更新与 Worker 运行状态"],
-  settings: ["平台设置", "品牌、构建中心、存储和邮件"],
+  settings: ["平台设置", "品牌、构建中心、存储、邮件和手机远程协作"],
   updates: ["系统更新", "更新源、版本检查和可回滚升级"],
   diagnostics: ["系统诊断", "运行端点和部署状态核查"],
   security: ["账号安全", "更新当前管理账号密码"],
@@ -37,7 +38,7 @@ const meta = {
       <div class="heading-actions">
         <button v-if="section !== 'security'" class="secondary-button" @click="d.load()"><RefreshCw :size="16" />刷新</button>
         <button v-if="section === 'projects'" class="primary-button" @click="d.openProject()"><Plus :size="16" />新建项目</button>
-        <button v-if="section === 'settings'" class="primary-button" @click="d.editSettings">编辑设置</button>
+        <button v-if="section === 'settings'" class="primary-button" :disabled="d.relaySaving.value" @click="d.editSettings">编辑设置</button>
       </div>
     </header>
 
@@ -118,6 +119,9 @@ const meta = {
         </article>
         <article class="panel-card"><span>邮件服务</span><strong>{{ d.settings.value.smtpHost ? "已配置" : "未配置" }}</strong><small>{{ d.settings.value.smtpFromEmail || "-" }}</small></article>
       </div>
+      <RemoteRelayPanel v-if="typeof d.settings.value.remoteRelayEnabled === 'boolean'"
+        :enabled="d.settings.value.remoteRelayEnabled" :project-id="d.settings.value.remoteRelayProjectId"
+        :saving="d.relaySaving.value" :disabled="d.loading.value || d.saving.value" @toggle="d.toggleRemoteRelay" />
       <section class="panel-card security-note"><ShieldCheck /><div><h2>敏感字段安全策略</h2><p>列表和编辑器不会回填 Token、存储密钥、SMTP 密码和模型网关 Key；留空保存保持服务器原值。</p></div></section>
     </template>
 

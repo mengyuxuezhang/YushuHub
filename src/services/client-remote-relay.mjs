@@ -97,6 +97,17 @@ export function createClientRemoteRelay({ now = Date.now, pairFile } = {}) {
   }
 
   return {
+    suspend() {
+      // Re-enabling must never deliver a command queued before the pause.
+      for (const { link } of offers.values()) removeLink(link)
+      offers.clear()
+      for (const link of links.values()) {
+        link.jobs.clear()
+        link.lastSeen = -Infinity
+      }
+      linksWithJobs.clear()
+    },
+
     offer(actor, input) {
       const hash = valid(input?.fingerprint, digest, 64)
       expireOffersAndLegacyLinks()

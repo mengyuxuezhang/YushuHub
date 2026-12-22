@@ -17,6 +17,7 @@ export function registerSystemRoutes(app, deps) {
     getPlatformSettingsForDisplay,
     sanitizePlatformSettings,
     savePlatformSettings,
+    remoteRelaySettings,
     sendSmtpTestEmail,
     testBuildCenterConfig,
     getSupplierLicense,
@@ -135,6 +136,17 @@ export function registerSystemRoutes(app, deps) {
       res.json({ success: true, data: sanitizePlatformSettings(await getPlatformSettingsForDisplay('platform'), { includeBuildCenter: true }) })
     } catch (err) {
       res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
+    }
+  })
+
+  app.post('/api/platform-settings/remote-relay', requireAuth, requireAdmin, requirePermission('platform_settings.manage', '平台设置'), requireSupplierAbility('allowPlatformSettings', '平台设置'), async (req, res) => {
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({ success: false, error: '请选择开启或关闭手机远程协作' })
+    }
+    try {
+      res.json({ success: true, data: await remoteRelaySettings.save(req.body.enabled) })
+    } catch {
+      res.status(500).json({ success: false, error: '远程协作设置保存失败，请稍后重试' })
     }
   })
 

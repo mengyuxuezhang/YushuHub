@@ -34,6 +34,7 @@ export function useDeliverySystem(section: DeliverySection) {
     loading = ref(false),
     saving = ref(false),
     smtpTesting = ref(false),
+    relaySaving = ref(false),
     smtpTestEmail = ref(""),
     drawerOpen = ref(false),
     search = ref(""),
@@ -89,6 +90,7 @@ export function useDeliverySystem(section: DeliverySection) {
     projectBuilds.value = latest;
   }
   async function load(silent = false) {
+    if (section === "settings" && (relaySaving.value || loading.value)) return;
     if (silent && (pendingLoads > 0 || document.hidden)) return;
     pendingLoads += 1;
     if (!silent) loading.value = true;
@@ -302,6 +304,20 @@ export function useDeliverySystem(section: DeliverySection) {
       feedback.notify(toUserMessage(e), "error");
     }
   }
+  async function toggleRemoteRelay() {
+    const enabled = settings.value.remoteRelayEnabled;
+    if (typeof enabled !== "boolean" || loading.value || relaySaving.value || saving.value) return;
+    relaySaving.value = true;
+    try {
+      const result = await api.setRemoteRelay(!enabled);
+      settings.value.remoteRelayEnabled = result.enabled;
+      feedback.notify(result.enabled ? "手机远程协作已开启" : "手机远程协作已关闭", "success");
+    } catch (e) {
+      feedback.notify(toUserMessage(e), "error");
+    } finally {
+      relaySaving.value = false;
+    }
+  }
   function editSettings() {
     Object.assign(form, {
       ...settings.value,
@@ -472,6 +488,8 @@ export function useDeliverySystem(section: DeliverySection) {
     buildAction,
     isBuildRetrying: (id: string) => retryingBuildIds.has(id),
     editSettings,
+    relaySaving,
+    toggleRemoteRelay,
     saveSettings,
     testSmtp,
     updatePassword,

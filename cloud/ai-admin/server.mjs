@@ -94,6 +94,7 @@ import { registerAuthRoutes } from '../../src/routes/auth.mjs'
 import { registerSystemRoutes } from '../../src/routes/platform-settings.mjs'
 import { registerClientApiRoutes } from '../../src/routes/client-api.mjs'
 import { createClientRemoteRelay } from '../../src/services/client-remote-relay.mjs'
+import { createRemoteRelaySettings } from '../../src/services/remote-relay-settings.mjs'
 import { registerClientRemoteRelayRoutes } from '../../src/routes/client-remote-relay.mjs'
 import { normalizeClientPolicy, clientProjectPolicy } from '../../src/services/client-project-policy.mjs'
 import { registerClientProjectPolicyRoutes } from '../../src/routes/client-project-policy.mjs'
@@ -1425,6 +1426,8 @@ function sanitizePlatformSettings(settings, options = {}) {
     safe.r2Storage = { endpoint, bucket, accessKeyId, publicBaseUrl, prefix, secretConfigured: Boolean(encryptedSecret) }
   }
   if (!options.includeBuildCenter) {
+    delete safe.remoteRelayProjectId
+    delete safe.remoteRelayEnabled
     delete safe.buildCenterUrl
     delete safe.buildCenterSupplierId
     delete safe.buildCenterToken
@@ -4773,7 +4776,10 @@ async function getPlatformSettingsForDisplay(userId = 'platform') {
     supplierId: BUILD_CENTER_SUPPLIER_ID,
     token: BUILD_CENTER_TOKEN,
   })
-  return { ...settings, buildCenterRequiresCredentials: (process.env.AI_AUTHORIZATION_MODE || 'center') !== 'center' }
+  return {
+    ...settings, buildCenterRequiresCredentials: (process.env.AI_AUTHORIZATION_MODE || 'center') !== 'center',
+    remoteRelayEnabled: remoteRelaySettings.enabled, remoteRelayProjectId,
+  }
 }
 
 async function getConfiguredSelfUpdateManifestUrl() {
@@ -6790,11 +6796,10 @@ registerOrganizationRoutes(app, {
   },
 })
 
-if (process.env.CLIENT_REMOTE_RELAY_ENABLED === '1') {
-  registerClientRemoteRelayRoutes(app, clientProjectPolicy, createClientRemoteRelay({
-    pairFile: path.join(repoRoot, 'data', 'desktop-pairs.json'),
-  }), process.env.CLIENT_REMOTE_RELAY_PROJECT_ID?.trim())
-}
+const remoteRelayProjectId = process.env.CLIENT_REMOTE_RELAY_PROJECT_ID?.trim() || ''
+const remoteRelay = createClientRemoteRelay({ pairFile: path.join(repoRoot, 'data', 'desktop-pairs.json') })
+const remoteRelaySettings = createRemoteRelaySettings({ database: db, relay: remoteRelay })
+registerClientRemoteRelayRoutes(app, clientProjectPolicy, remoteRelay, remoteRelayProjectId, remoteRelaySettings)
 registerClientProjectPolicyRoutes(app)
 const marketImages = createMarketImageStorage({
   uploadDir: UPLOAD_DIR,
@@ -6842,6 +6847,7 @@ registerClientApiRoutes(app, {
 registerClientNoticeRoutes(app)
 
 registerSystemRoutes(app, {
+  remoteRelaySettings,
   getSourceVersionInfo: getVisibleSourceVersionInfo,
   getSelfUpdateStatus,
   saveSelfUpdateManifestUrl,
@@ -7142,6 +7148,7 @@ pool = await initDatabase({
   supplierId: BUILD_CENTER_SUPPLIER_ID,
   permissionKeys: permissionCatalogItems().map((item) => item.key),
 })
+await remoteRelaySettings.load()
 await resourcesRuntime?.start()
 const updateDatabaseMigration = await migrateOfficialUpdateDatabaseSettings(pool)
 if (updateDatabaseMigration.changedRows > 0) console.log(`[ai-admin] migrated ${updateDatabaseMigration.changedRows} saved official update source setting(s)`)
