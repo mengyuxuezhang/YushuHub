@@ -76,6 +76,7 @@ export function dedupeClientModelCatalog(catalog = {}) {
     ...catalog,
     models: dedupe(catalog.models),
     searchModels: dedupe(catalog.searchModels),
+    ...(catalog.membershipLockedModels?.length ? { membershipLockedModels: dedupe(catalog.membershipLockedModels) } : {}),
   }
 }
 
@@ -271,7 +272,7 @@ export function registerClientApiRoutes(app, deps) {
 
   app.get('/api/client/model/models', requireClientAuth, async (req, res) => {
     try {
-      res.json({ success: true, data: dedupeClientModelCatalog(await listClientModelCatalog(req.clientUser.id)) })
+      res.json({ success: true, data: dedupeClientModelCatalog(await listClientModelCatalog(req.clientUser.id, { includeMembershipLocked: true })) })
     } catch (err) {
       res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
     }

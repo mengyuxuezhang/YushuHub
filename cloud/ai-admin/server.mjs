@@ -187,7 +187,7 @@ import {
   shouldRetainMatchedSyncRow,
 } from '../../src/services/model-service-sync.mjs'
 import { resolveModelServiceScope, modelServiceScopeWhere, assertModelServiceRecordInScope } from '../../src/services/model-service-scope.mjs'
-import { CLIENT_MODEL_ORDER_SQL, resolveClientChatModels } from '../../src/services/client-model-catalog.mjs'
+import { CLIENT_MODEL_ORDER_SQL, buildClientModelCatalog, readClientModelAccess } from '../../src/services/client-model-catalog.mjs'
 import {
   clientPricingPayload,
   normalizeConsumptionMultiplier,
@@ -3052,25 +3052,15 @@ async function saveEndUserModelAccess(id, input = {}, actor = null, scope = null
   return getEndUserModelAccess(user.id, scope)
 }
 
-async function allowedProviderModelIdSetForUser(userId, preferredOwnerUserId = '') {
+async function providerModelAccessForUser(userId, preferredOwnerUserId = '') {
   const id = String(userId || '').trim()
-  if (!id) return null
+  if (!id) return { source: 'unrestricted', allowedModelIds: null }
   await ensureEndUserMembershipFallback(id, preferredOwnerUserId)
-  const [rows] = await db().query('SELECT provider_model_id FROM ai_end_user_model_access WHERE user_id = ?', [id])
-  if (rows.length) return new Set(rows.map((row) => row.provider_model_id).filter(Boolean))
-  const [membershipRows] = await db().query(
-    `SELECT a.provider_model_id
-     FROM ai_end_user_memberships m
-     JOIN ai_membership_cards c ON c.id = m.card_id AND c.status = 'enabled'
-     JOIN ai_membership_card_model_access a ON a.card_id = c.id
-     WHERE m.user_id = ?
-       AND m.status = 'active'
-       AND (m.expires_at IS NULL OR m.expires_at > CURRENT_TIMESTAMP(3))
-     ORDER BY m.created_at DESC, a.created_at ASC`,
-    [id],
-  )
-  if (!membershipRows.length) return null
-  return new Set(membershipRows.map((row) => row.provider_model_id).filter(Boolean))
+  return readClientModelAccess(db(), id)
+}
+
+async function allowedProviderModelIdSetForUser(userId, preferredOwnerUserId = '') {
+  return (await providerModelAccessForUser(userId, preferredOwnerUserId)).allowedModelIds
 }
 
 async function appendCreditLedger(conn, userId, input = {}) {
@@ -3610,9 +3600,9 @@ async function generateImageForClient(userId, input = {}, resolvedContext = null
   }
 }
 
-async function listClientModelCatalog(userId = '') {
+async function listClientModelCatalog(userId = '', { includeMembershipLocked = false } = {}) {
   const keyOwnerUserId = await keyOwnerUserIdForEndUser(userId)
-  const allowedModelIds = await allowedProviderModelIdSetForUser(userId)
+  const access = await providerModelAccessForUser(userId, keyOwnerUserId)
   const endUser = await findEndUserById(userId)
   const endUserOrganizationId = String(endUser?.organizationId || '')
   const [rows] = await db().query(
@@ -3639,7 +3629,7 @@ async function listClientModelCatalog(userId = '') {
   )
   const activePlans = endUserOrganizationId ? (await pricingPlanRepository.list({ organizationId: endUserOrganizationId })).filter(item => item.status === 'enabled') : []
   const plansByCapability = new Map(activePlans.map(item => [item.capabilityId, item]))
-  const models = rows.filter((row) => !allowedModelIds || allowedModelIds.has(row.id)).map((row) => ({
+  const toClientModel = (row) => ({
     id: row.model_id || '',
     name: row.display_name || row.model_id || '',
     description: row.description || '',
@@ -3665,13 +3655,13 @@ async function listClientModelCatalog(userId = '') {
       resolution_cost_points: row.pricing_resolution_cost,
       consumption_multiplier: row.pricing_consumption_multiplier,
     })) : undefined,
-  })).filter((item) => item.id)
-  const searchModels = models.filter((item) => item.modelType === 'search')
-  return {
-    ...resolveClientChatModels(models),
-    searchModels: searchModels.map(({ isClientDefault: _preferred, ...model }) => model),
-    searchConfigured: searchModels.some((item) => item.configured),
-  }
+  })
+  return buildClientModelCatalog(rows, {
+    access, toClientModel, organizationId: endUserOrganizationId,
+    listUpgrades: includeMembershipLocked
+      ? () => membershipCardRepository.listModelUpgrades(keyOwnerUserId, endUserOrganizationId)
+      : null,
+  })
 }
 
 async function recordModelKeyFailure(keyId, err) {

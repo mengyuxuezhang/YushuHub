@@ -2,8 +2,10 @@ import { requestLedgerSource } from '../services/credit-ledger-source.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { clientScopedCreditLedgerPage, registerClientApiRoutes } from './client-api.mjs'
-import { resolveClientChatModels } from '../services/client-model-catalog.mjs'
+import { clientScopedCreditLedgerPage, dedupeClientModelCatalog, registerClientApiRoutes } from './client-api.mjs'
+import { createModelProxyContextResolver } from '../services/model-proxy-context.mjs'
+import { MembershipCardRepository } from '../repositories/membership-cards.mjs'
+import { buildClientModelCatalog, readClientModelAccess, resolveClientChatModels } from '../services/client-model-catalog.mjs'
 
 test('client catalog sends a single accessible default without moving it ahead of ordered models', () => {
   const models = [
@@ -21,6 +23,142 @@ test('client catalog sends a single accessible default without moving it ahead o
   assertDefault(models, 'chosen')
   assertDefault(models.map(model => model.id === 'chosen' ? { ...model, configured: false } : model), 'first')
   assertDefault(models.filter(model => model.id !== 'chosen'), 'first')
+})
+
+function modelRow(id, modelId = id, extra = {}) {
+  return { id, model_id: modelId, organization_id: 'org', model_type: 'text', configured: true, ...extra }
+}
+
+function projectModel(row) {
+  return {
+    id: row.model_id, name: row.model_id, modelType: row.model_type, configured: row.configured,
+    isClientDefault: Boolean(row.preferred), isDefault: true, capabilities: ['vision'],
+    pricing: { consumptionMultiplier: 0.8 },
+  }
+}
+
+test('client catalog previews only configured upgradeable chat models, without granting access or changing defaults', async () => {
+  const rows = [
+    modelRow('broken', 'offline', { configured: false }),
+    modelRow('other', 'private', { organization_id: 'other' }),
+    modelRow('blocked', 'unlisted'),
+    modelRow('first', 'premium', { preferred: true, secret: 'internal' }),
+    modelRow('search', 'search', { model_type: 'search' }),
+    modelRow('hidden-image', 'image', { model_type: 'image' }),
+    modelRow('shadow', 'basic'),
+    modelRow('basic-1', 'basic'),
+    modelRow('basic-2', 'basic'),
+    modelRow('hidden-broken', 'broken', { configured: false }),
+    modelRow('last', 'advanced'),
+    modelRow('duplicate', 'premium'),
+  ]
+  const access = { source: 'membership', allowedModelIds: new Set(['broken', 'search', 'basic-1', 'basic-2']) }
+  const options = { organizationId: 'org', access, toClientModel: projectModel }
+  const legacy = await buildClientModelCatalog(rows, options)
+  const { modelCatalogHandler } = createRouteHarness({
+    listClientModelCatalog: async (id, { includeMembershipLocked }) => {
+      assert.equal(id, 'user-1')
+      assert.equal(includeMembershipLocked, true)
+      return buildClientModelCatalog(rows, {
+        ...options,
+        listUpgrades: async () => [
+          { name: 'Plus', modelIds: new Set(['last', 'duplicate', 'hidden-image']) },
+          { name: 'Pro', modelIds: new Set(['first', 'other', 'shadow', 'hidden-broken']) },
+          { name: 'Pro', modelIds: new Set(['first']) },
+        ],
+      })
+    },
+  })
+  const res = createResponse()
+  await modelCatalogHandler({ clientUser: { id: 'user-1' } }, res)
+  assert.equal(res.statusCode, 200)
+  const { membershipLockedModels, ...data } = res.payload.data
+  assert.deepEqual(data, dedupeClientModelCatalog(legacy))
+  assert.equal(data.defaultModelId, 'basic')
+  assert.deepEqual(data.models.map(model => model.id), ['offline', 'search', 'basic'])
+  assert.deepEqual(data.searchModels.map(model => model.id), ['search'])
+  assert.deepEqual(membershipLockedModels.map(({ id, position, membershipNames }) => [id, position, membershipNames]), [
+    ['premium', 0, ['Plus', 'Pro']], ['advanced', 2, ['Plus']],
+  ])
+  for (const entry of membershipLockedModels) {
+    assert.equal(entry.configured, false)
+    assert.equal(entry.isDefault, false)
+    assert.equal(entry.supportsVision, true)
+    assert.equal(entry.pricing.consumptionMultiplier, 0.8)
+    for (const field of ['isClientDefault', 'organization_id', 'secret', 'provider_model_id']) assert.ok(!(field in entry))
+  }
+})
+
+test('only membership restrictions can advertise upgrades, including an all-locked catalog', async () => {
+  const rows = [modelRow('basic'), modelRow('premium')]
+  const options = { organizationId: 'org', toClientModel: projectModel, listUpgrades: () => assert.fail('unexpected storefront read') }
+  const pool = {
+    query: async (sql, params) => {
+      assert.deepEqual(params, ['user'])
+      assert.match(sql, /ai_end_user_model_access/)
+      return [[{ provider_model_id: 'basic' }]]
+    },
+  }
+  const explicit = await readClientModelAccess(pool, 'user')
+  assert.deepEqual((await buildClientModelCatalog(rows, { ...options, access: explicit })).models.map(m => m.id), ['basic'])
+  const unrestricted = await readClientModelAccess({ query: async () => [[]] }, 'user')
+  assert.equal(unrestricted.allowedModelIds, null)
+  assert.equal((await buildClientModelCatalog(rows, { ...options, access: unrestricted })).models.length, 2)
+  const membership = await readClientModelAccess({
+    query: async sql => sql.includes('ai_end_user_memberships') ? [[{ provider_model_id: 'image' }]] : [[]],
+  }, 'user')
+  assert.deepEqual(membership.allowedModelIds, new Set(['image']))
+  const missingOrg = await buildClientModelCatalog(rows, { ...options, access: membership, organizationId: '' })
+  assert.ok(!('membershipLockedModels' in missingOrg))
+  const none = await buildClientModelCatalog(rows, { ...options, access: membership, listUpgrades: async () => [] })
+  assert.ok(!('membershipLockedModels' in none))
+  const all = await buildClientModelCatalog(rows, {
+    ...options, access: membership, listUpgrades: async () => [{ name: 'All', modelIds: new Set() }],
+  })
+  assert.deepEqual(all.models, [])
+  assert.equal(all.defaultModelId, '')
+  assert.equal(all.configured, false)
+  assert.deepEqual(all.membershipLockedModels.map(entry => entry.position), [0, 1])
+})
+
+test('an upgrade preview does not authorize a direct chat request or select a provider key', async () => {
+  const user = { id: 'user', organizationId: 'org' }
+  const pool = {
+    query: async (sql) => {
+      if (sql.includes('FROM ai_end_user_model_access')) return [[]]
+      if (sql.includes('FROM ai_end_user_memberships')) return [[{ provider_model_id: 'basic' }]]
+      if (sql.includes('FROM ai_provider_models')) return [[modelRow('locked', 'premium')]]
+      assert.fail('A restricted model must be rejected before provider lookup')
+    },
+  }
+  const access = await readClientModelAccess(pool, user.id)
+  const catalog = await buildClientModelCatalog([modelRow('locked', 'premium')], {
+    access, organizationId: 'org', toClientModel: projectModel,
+    listUpgrades: async () => [{ name: 'Plus', modelIds: new Set(['locked']) }],
+  })
+  const resolve = createModelProxyContextResolver({
+    db: () => pool, keyOwnerUserIdForEndUser: async () => 'owner', normalizeProviderModelType: value => value,
+    allowedProviderModelIdSetForUser: async id => (await readClientModelAccess(pool, id)).allowedModelIds,
+  })
+  await assert.rejects(resolve(catalog.membershipLockedModels[0].id, user.id, 'text', { endUser: user }), /premium/)
+})
+
+test('membership model offers use the owner storefront and the first purchasable package', async () => {
+  const repository = new MembershipCardRepository({
+    query: async (sql, params) => {
+      assert.deepEqual(params, ['owner', 'org', 'org'])
+      assert.match(sql, /c.created_by = \? AND c.status = 'enabled' AND c.redeem_only = 0 AND c.system_builtin = 0/)
+      assert.match(sql, /c.organization_id = \?/)
+      assert.match(sql, /o.legacy_owner_user_id = c.created_by/)
+      const card = (id, model, price) => ({ id, name: id, provider_model_id: model, packages_json: JSON.stringify([{ price }, { price: 1 }]) })
+      return [[card('trial', null, 0), card('tiny', null, 0.001), card('plus', 'a', 1), card('plus', 'b', 1), card('all', null, 5)]]
+    },
+  })
+  assert.deepEqual(await repository.listModelUpgrades('', 'org'), [])
+  assert.deepEqual(await repository.listModelUpgrades('owner', ''), [])
+  assert.deepEqual(await repository.listModelUpgrades('owner', 'org'), [
+    { name: 'plus', modelIds: new Set(['a', 'b']) }, { name: 'all', modelIds: new Set() },
+  ])
 })
 
 test('client ledger aggregate never exposes another account consumption total', () => {
