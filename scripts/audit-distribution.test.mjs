@@ -66,11 +66,12 @@ test('network installer verifies the published checksum and package identity', (
   assert.match(installer, /与清单版本 .* 不一致/)
 })
 
-test('packaging removes dependency directories from nested workspaces', () => {
+test('packaging excludes development examples and nested dependency directories', () => {
   const packer = fs.readFileSync(new URL('./pack-zip.ps1', import.meta.url), 'utf8')
   assert.match(packer, /\.Name -eq 'node_modules'/)
   assert.match(packer, /Remove-Item -Recurse -Force/)
   assert.match(packer, /"tmp"/)
   assert.match(packer, /"output"/)
   assert.match(packer, /"web-admin"/)
+  assert.match(packer, /\$excludeDirs\s*=\s*@\([^)]*"examples"/)
 })

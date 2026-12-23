@@ -67,6 +67,7 @@ $excludeDirs = @(
   "node_modules",
   "web-admin",
   "tools",
+  "examples",
   "ops",
   "release",
   "uploads",
