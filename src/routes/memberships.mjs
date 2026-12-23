@@ -5,7 +5,8 @@ import { parseJson } from '../utils/parse.mjs'
 import { slugify } from '../utils/slug.mjs'
 import { ensureAccountFreeMembership, ensureFreeMembershipFallback, grantMembershipBenefits } from '../services/memberships.mjs'
 import { membershipUnitPriceCny, normalizeMembershipPackage } from '../services/membership-packages.mjs'
-import { resolveModelServiceScope, modelServiceScopeWhere } from '../services/model-service-scope.mjs'
+import { resolveModelServiceScope } from '../services/model-service-scope.mjs'
+import { listMembershipModelOptions } from '../repositories/membership-model-options.mjs'
 
 const DISCOUNT_MODULES = ['copywriting', 'voice_clone', 'voice_synthesis', 'image_clone', 'digital_human', 'digital_human_self', 'video_editing', 'video_extract']
 
@@ -108,30 +109,7 @@ async function findCardModelIds(cardId) {
   return rows.map((row) => row.provider_model_id).filter(Boolean)
 }
 
-async function listModelOptions(scope = null) {
-  const orgFilter = modelServiceScopeWhere(scope, 'm')
-  const [rows] = await db().query(
-    `SELECT m.id, m.model_id, m.display_name, m.model_type, m.status,
-      p.id AS provider_id, p.name AS provider_name, p.status AS provider_status
-     FROM ai_provider_models m
-     JOIN ai_model_providers p ON p.id = m.provider_id
-     ${orgFilter.clause ? `WHERE ${orgFilter.clause}` : ''}
-     ORDER BY p.sort_order ASC, m.sort_order ASC, m.created_at ASC`,
-    orgFilter.params,
-  )
-  return rows.map((row) => ({
-    id: row.id,
-    modelId: row.model_id || '',
-    displayName: row.display_name || row.model_id || row.id,
-    modelType: row.model_type || 'text',
-    status: row.status || 'enabled',
-    providerId: row.provider_id || '',
-    providerName: row.provider_name || '',
-    providerStatus: row.provider_status || 'enabled',
-  }))
-}
-
-async function saveCard(input = {}, actor, scope = null) {
+async function saveCard(input = {}, actor, modelContext) {
   if (actor?.id) await ensureAccountFreeMembership(actor.id)
   const name = String(input.name || '').trim().slice(0, 120)
   if (!name) throw new Error('会员卡名称不能为空')
@@ -154,19 +132,16 @@ async function saveCard(input = {}, actor, scope = null) {
   const modelIds = Array.from(new Set((Array.isArray(input.modelIds) ? input.modelIds : [])
     .map((item) => String(item || '').trim())
     .filter(Boolean)))
-  if (modelIds.length > 0) {
-    const orgFilter = modelServiceScopeWhere(scope, 'm')
-    const [modelRows] = await db().query(
-      `SELECT m.id FROM ai_provider_models m WHERE m.id IN (${modelIds.map(() => '?').join(',')})${orgFilter.clause ? ` AND ${orgFilter.clause}` : ''}`,
-      [...modelIds, ...orgFilter.params],
-    )
-    const found = new Set(modelRows.map((row) => row.id))
-    const missing = modelIds.filter((id) => !found.has(id))
-    if (missing.length > 0) throw new Error(`以下模型不存在或不在当前组织模型服务范围内：${missing.join(', ')}`)
-  }
   const conn = await db().getConnection()
   try {
     await conn.beginTransaction()
+    if (modelIds.length) {
+      const options = await listMembershipModelOptions(conn, modelContext, modelIds)
+      const available = new Set(options.map(model => model.id))
+      if (modelIds.some(id => !available.has(id))) {
+        throw Object.assign(new Error('所选模型已不可用，请刷新模型列表后重新选择'), { statusCode: 409 })
+      }
+    }
     await conn.query(
       `INSERT INTO ai_membership_cards (
          id, name, level, background_url, discount_percent, discount_modules,
@@ -290,6 +265,12 @@ async function cancelMembership(userId, actor, assertCanAccessEndUser) {
 }
 
 export function registerMembershipRoutes(app, deps = {}) {
+  const modelContext = async req => ({
+    ownerUserId: req.dataActor.id,
+    scope: resolveModelServiceScope(req.organizationContext),
+    license: await deps.getSupplierLicense?.(),
+  })
+
   app.get('/api/membership-cards', requireAuth, requirePermission('memberships.manage', '会员卡管理'), async (req, res) => {
     try {
       res.json({ success: true, data: await listCards(req.dataActor) })
@@ -300,15 +281,15 @@ export function registerMembershipRoutes(app, deps = {}) {
 
   app.post('/api/membership-cards', requireAuth, requirePermission('memberships.manage', '会员卡管理'), async (req, res) => {
     try {
-      res.json({ success: true, data: await saveCard(req.body || {}, req.dataActor, resolveModelServiceScope(req.organizationContext)) })
+      res.json({ success: true, data: await saveCard(req.body || {}, req.dataActor, await modelContext(req)) })
     } catch (err) {
-      res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
+      res.status(err?.statusCode || 400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
     }
   })
 
   app.get('/api/membership-cards/model-options', requireAuth, requirePermission('memberships.manage', '会员卡管理'), async (req, res) => {
     try {
-      res.json({ success: true, data: await listModelOptions(resolveModelServiceScope(req.organizationContext)) })
+      res.json({ success: true, data: await listMembershipModelOptions(db(), await modelContext(req)) })
     } catch (err) {
       res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) })
     }

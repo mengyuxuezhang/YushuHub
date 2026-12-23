@@ -1,6 +1,6 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import * as api from "@/api/business-operations";
-import { toUserMessage } from "@/api/client";
+import { ApiError, toUserMessage } from "@/api/client";
 import { useFeedbackStore } from "@/stores/feedback";
 
 export type BusinessSection = "end-users" | "memberships" | "payments" | "credits" | "redeem-codes";
@@ -44,6 +44,8 @@ export function useBusinessOperations(section: BusinessSection) {
     membershipSelectedCardId = ref(""),
     membershipError = ref("");
   const form = reactive<Record<string, any>>({});
+  const membershipModels = reactive({ loading: false, error: "", unavailableIds: [] as string[] });
+  let modelRequest = 0;
   const filtered = computed(() => {
     if (section !== "memberships" || !appliedSearch.value) return rows.value;
     const keyword = appliedSearch.value.toLowerCase();
@@ -82,11 +84,7 @@ export function useBusinessOperations(section: BusinessSection) {
         departmentId: departmentFilter.value,
       };
       if (section === "end-users") applyPage(await api.listEndUsers(query));
-      if (section === "memberships")
-        [rows.value, options.value] = await Promise.all([
-          api.listMembershipCards(),
-          api.listMembershipModels(),
-        ]);
+      if (section === "memberships") rows.value = await api.listMembershipCards();
       if (section === "payments") {
         const [configs, orders] = await Promise.all([api.listPaymentConfigs(), api.listPaymentOrders(query)]);
         rows.value = configs; applyPage(orders, "secondary");
@@ -107,6 +105,36 @@ export function useBusinessOperations(section: BusinessSection) {
     } finally {
       loading.value = false;
     }
+  }
+
+  async function refreshMembershipModels() {
+    const request = ++modelRequest;
+    membershipModels.loading = true;
+    membershipModels.error = "";
+    options.value = [];
+    try {
+      const models = await api.listMembershipModels();
+      if (request !== modelRequest) return;
+      const available = new Set(models.map(model => model.id));
+      // A retry can restore a temporarily unavailable selection. Only visible
+      // selections belong in the payload, since an empty list grants all models.
+      const selected = [...form.modelIds, ...membershipModels.unavailableIds];
+      form.modelIds = selected.filter(id => available.has(id));
+      membershipModels.unavailableIds = selected.filter(id => !available.has(id));
+      options.value = models;
+    } catch (error) {
+      if (request === modelRequest) membershipModels.error = toUserMessage(error);
+    } finally {
+      if (request === modelRequest) membershipModels.loading = false;
+    }
+  }
+
+  function openDrawer() {
+    if (section === "memberships") {
+      membershipModels.unavailableIds = [];
+      void refreshMembershipModels();
+    }
+    drawerOpen.value = true;
   }
 
   function openCreate() {
@@ -151,18 +179,20 @@ export function useBusinessOperations(section: BusinessSection) {
         expiresAt: "",
         note: "",
       });
-    drawerOpen.value = true;
+    openDrawer();
   }
 
   function openEdit(x: any) {
     errorMessage.value = "";
     editingId.value = String(x?.id || x?.provider || "");
-    if (section === "memberships")
+    if (section === "memberships") {
+      const { allowedModelIds, ...card } = x;
       Object.assign(form, {
-        ...x,
-        modelIds: [...(x.allowedModelIds || [])],
+        ...card,
+        modelIds: [...(allowedModelIds || [])],
         package: { ...(x.package || x.packages?.[0] || {}) },
       });
+    }
     if (section === "payments")
       Object.assign(form, {
         provider: x.provider,
@@ -178,11 +208,11 @@ export function useBusinessOperations(section: BusinessSection) {
         appPrivateKey: "",
         alipayPublicKey: "",
       });
-    drawerOpen.value = true;
+    openDrawer();
   }
 
   async function save() {
-    if (saving.value) return;
+    if (saving.value || membershipModels.loading || membershipModels.error) return;
     saving.value = true;
     errorMessage.value = "";
     try {
@@ -200,6 +230,15 @@ export function useBusinessOperations(section: BusinessSection) {
         if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(String(form.id || "")))
           throw new Error("会员卡 ID 需使用 2–64 位小写字母、数字、短横线或下划线");
         if (!form.name) throw new Error("请输入会员卡名称");
+        if (membershipModels.unavailableIds.length && !form.modelIds.length) {
+          const confirmed = await feedback.confirm({
+            title: "允许使用全部可用模型？",
+            message: "当前没有勾选可用模型。解除限制后，会员将能使用现在和以后所有可用的模型。",
+            confirmText: "解除限制并保存",
+            tone: "danger",
+          });
+          if (!confirmed) return;
+        }
         await api.saveMembershipCard(form);
       }
       if (section === "payments")
@@ -216,7 +255,12 @@ export function useBusinessOperations(section: BusinessSection) {
       drawerOpen.value = false;
       await load();
     } catch (error) {
-      errorMessage.value = toUserMessage(error);
+      if (section === "memberships" && error instanceof ApiError && error.status === 409) {
+        await refreshMembershipModels();
+        errorMessage.value = "模型配置已变更，请核对可用模型后重新保存。";
+      } else {
+        errorMessage.value = toUserMessage(error);
+      }
     } finally {
       saving.value = false;
     }
@@ -462,6 +506,8 @@ export function useBusinessOperations(section: BusinessSection) {
     rows, departmentFilter,
     secondaryRows,
     options,
+    membershipModels,
+    refreshMembershipModels,
     filtered,
     loading,
     saving,

@@ -188,7 +188,7 @@ import {
   shouldRetainMatchedSyncRow,
 } from '../../src/services/model-service-sync.mjs'
 import { resolveModelServiceScope, modelServiceScopeWhere, assertModelServiceRecordInScope } from '../../src/services/model-service-scope.mjs'
-import { CLIENT_MODEL_ORDER_SQL, buildClientModelCatalog, readClientModelAccess } from '../../src/services/client-model-catalog.mjs'
+import { CLIENT_MODEL_KEY_SQL, CLIENT_MODEL_ORDER_SQL, CLIENT_MODEL_TASK_SQL, buildClientModelCatalog, readClientModelAccess } from '../../src/services/client-model-catalog.mjs'
 import {
   clientPricingPayload,
   normalizeConsumptionMultiplier,
@@ -3611,7 +3611,7 @@ async function listClientModelCatalog(userId = '', { includeMembershipLocked = f
   const [rows] = await db().query(
     `SELECT m.*, p.name AS provider_name, p.is_default AS provider_is_default,
       d.provider_model_id IS NOT NULL AS is_client_default,
-      EXISTS(SELECT 1 FROM ai_model_provider_keys k WHERE k.owner_user_id = ? AND k.provider_id = p.id AND k.status = 'enabled' AND (COALESCE(k.provider_model_id,'')='' OR k.provider_model_id=m.id)) AS has_enabled_key,
+      EXISTS(SELECT 1 FROM ai_model_provider_keys k WHERE ${CLIENT_MODEL_KEY_SQL}) AS has_enabled_key,
       r.id AS pricing_rule_id, r.billing_type AS pricing_billing_type,
       r.input_points_per_m_tokens AS pricing_input_points, r.output_points_per_m_tokens AS pricing_output_points,
       r.points_per_request AS pricing_request_points, r.resolution_points AS pricing_resolution_points,
@@ -3623,9 +3623,7 @@ async function listClientModelCatalog(userId = '', { includeMembershipLocked = f
      JOIN ai_model_providers p ON p.id = m.provider_id
      LEFT JOIN ai_client_model_defaults d ON d.organization_id = m.organization_id AND d.provider_model_id = m.id
      LEFT JOIN ai_model_pricing_rules r ON r.provider_model_id = m.id AND r.status = 'enabled'
-     LEFT JOIN ai_model_task_capabilities c ON c.provider_model_id=m.id AND c.status='enabled' AND c.task_type=(CASE
-       WHEN m.model_type='image' THEN 'image_generation' WHEN m.model_type='search' THEN 'web_search'
-       WHEN m.model_type='audio' THEN 'speech_synthesis' WHEN m.model_type='video' THEN 'video_generation' ELSE 'chat' END)
+     LEFT JOIN ai_model_task_capabilities c ON c.provider_model_id=m.id AND c.status='enabled' AND c.task_type=(${CLIENT_MODEL_TASK_SQL})
      WHERE m.archived_at IS NULL AND m.status = 'enabled' AND p.status = 'enabled'${endUserOrganizationId ? ' AND m.organization_id = ?' : ''}
      ORDER BY ${CLIENT_MODEL_ORDER_SQL}`,
     endUserOrganizationId ? [keyOwnerUserId, endUserOrganizationId] : [keyOwnerUserId],
@@ -6871,6 +6869,7 @@ registerCustomHomepageRoutes(app, { service: customHomepage })
 registerRedeemCodeRoutes(app)
 registerMembershipRoutes(app, {
   assertCanAccessEndUser: assertCanOperateEndUser,
+  getSupplierLicense,
 })
 registerDailyCheckInRoutes(app)
 registerPaymentRoutes(app, {

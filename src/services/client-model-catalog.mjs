@@ -1,4 +1,9 @@
 export const CLIENT_MODEL_ORDER_SQL = 'm.client_sort_order IS NULL, m.client_sort_order ASC, p.sort_order ASC, m.sort_order ASC, m.created_at ASC, m.id ASC'
+export const CLIENT_MODEL_TASK_SQL = `CASE m.model_type
+  WHEN 'image' THEN 'image_generation' WHEN 'search' THEN 'web_search'
+  WHEN 'audio' THEN 'speech_synthesis' WHEN 'video' THEN 'video_generation' ELSE 'chat' END`
+export const CLIENT_MODEL_KEY_SQL = `k.owner_user_id = ? AND k.provider_id = p.id AND k.status = 'enabled'
+  AND (COALESCE(k.provider_model_id,'')='' OR k.provider_model_id=m.id)`
 
 export function resolveClientChatModels(models) {
   const chatModels = models.filter(model => model.modelType === 'text')
