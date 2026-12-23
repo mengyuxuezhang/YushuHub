@@ -1,5 +1,5 @@
 import { destination, eligible } from './destination.mjs'
-import { ImageStore, restore, validId, check, mac, hash } from './codec.mjs'
+import { ImageStore, restore, validId, check, mac, hash, probeText } from './codec.mjs'
 import { config, serve, post, forward, json, now, elapsed, errorCode } from './http.mjs'
 import { unpack } from './transport.mjs'
 const cfg = await config(process.argv[2])
@@ -22,8 +22,15 @@ if (!cfg.localTest) {
   check(Number.isSafeInteger(cfg.cacheBytes) && cfg.cacheBytes > 0)
 }
 const cache = new ImageStore(cfg.cacheBytes, cfg.ttl)
+const textCache =
+  cfg.textCache === false
+    ? null
+    : new ImageStore(cfg.textCacheBytes ?? 128 * 1024 * 1024, cfg.textTtl ?? cfg.ttl, 8192)
 const seen = new Map()
-setInterval(() => cache.expire(), 15000).unref()
+setInterval(() => {
+  cache.expire()
+  textCache?.expire()
+}, 15000).unref()
 const server = serve(
   cfg.host,
   cfg.port,
@@ -58,13 +65,27 @@ const server = serve(
       check(Array.isArray(pack.ids) && pack.ids.length <= 128 && pack.ids.every(validId))
       const missing = pack.ids.filter((id) => !cache.get(scope, id))
       const renewed = pack.ids.length - missing.length
-      report('probe', { images: pack.ids.length, renewed, ttlMs: cache.ttl })
-      return json(res, { missing, renewed, ttlMs: cache.ttl, proof: mac(cfg.secret, 'probe:' + nonce) })
+      const textMissing = probeText(textCache, scope, pack.textIds)
+      report('probe', {
+        images: pack.ids.length,
+        renewed,
+        ttlMs: cache.ttl,
+        blocks: pack.textIds?.length || 0,
+        blockHits: textMissing ? pack.textIds.length - textMissing.length : 0,
+      })
+      return json(res, {
+        missing,
+        renewed,
+        ttlMs: cache.ttl,
+        textMissing,
+        encoding: 'gzip1',
+        proof: mac(cfg.secret, 'probe:' + nonce),
+      })
     }
     check(pack.op === 'call')
     const receive = elapsed(t),
       r = now(),
-      { buf, missing } = restore(pack, cache, scope, pack.model)
+      { buf, missing } = restore(pack, cache, scope, pack.model, textCache)
     if (missing) {
       res.setHeader('x-relay-unsent', mac(cfg.secret, 'miss:' + nonce))
       return json(res, { missing }, 409)

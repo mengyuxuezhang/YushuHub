@@ -33,6 +33,9 @@ save('edge.json', {
   port: 8120,
   path: edge.pathname,
   cacheBytes: 128 * 1024 * 1024,
+  textCacheBytes: 128 * 1024 * 1024,
+  textCache: true,
+  textTtl: IMAGE_TTL_MS,
   ttl: IMAGE_TTL_MS,
   concurrency: 10,
 })
@@ -41,5 +44,9 @@ save('manager.json', {
   gate: join(dir, 'active'),
   pause: join(dir, 'pause'),
   maxWorkingBytes: 96 * 1024 * 1024,
+  textEnabled: false,
+  textCache: true,
+  textMinBytes: 32768,
+  compress: true,
 })
 console.log('Created edge.json and manager.json. Keep both private. Routing remains disabled.')

@@ -1,8 +1,8 @@
 import { eligible } from './destination.mjs'
 import { Readable } from 'node:stream'
 import { existsSync } from 'node:fs'
-import { channel, health } from './transport.mjs'
-import { MAX, check, split, hash, mac, nonce, validId } from './codec.mjs'
+import { channel, health, encodeContent } from './transport.mjs'
+import { MAX, check, split, hash, mac, nonce, validId, textPlan, deltaFor } from './codec.mjs'
 import { now, elapsed, read, errorCode } from './http.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -20,7 +20,7 @@ const transient = new Set([
   'TIMEOUT',
 ])
 // Each attempt signs a new, read-only inventory query. Never retry a model call.
-async function probeImages({ send, scope, common, imgs, signal, log, secret }) {
+async function probeCache({ send, scope, common, imgs, signal, log, secret, textIds }) {
   const start = now(),
     ids = [...imgs.keys()]
   let wire = 0
@@ -33,10 +33,12 @@ async function probeImages({ send, scope, common, imgs, signal, log, secret }) {
     let reason = '',
       routeRejected = false
     try {
-      const p = await send(scope, { op: 'probe', ids, ...common }, AbortSignal.any([signal, timer]), {
-        trace,
-        fresh: i === 1,
-      })
+      const p = await send(
+        scope,
+        { op: 'probe', ids, textIds, ...common },
+        AbortSignal.any([signal, timer]),
+        { trace, fresh: i === 1 },
+      )
       wire += p.wire
       const data = await read(p.res, 32768)
       trace.stage = 'validate'
@@ -66,6 +68,8 @@ async function probeImages({ send, scope, common, imgs, signal, log, secret }) {
       return {
         missing: ack.missing,
         wire,
+        textMissing: ack.textMissing,
+        gzip: ack.encoding === 'gzip1',
         stats: {
           probeAttempts: i + 1,
           probeMs: elapsed(start),
@@ -166,14 +170,16 @@ export function relayClient(cfg, log = (event) => console.log('RELAY ' + JSON.st
       !eligible(url, cfg.localTest) ||
       ctx.model.modelType !== 'text' ||
       Date.now() < until ||
-      !init.body.includes('data:image/') ||
-      !init.body.includes('image_url') ||
+      typeof init.body !== 'string' ||
       (!cfg.localTest && (!existsSync(cfg.gate) || existsSync(cfg.pause)))
     )
       return direct()
     const userScope = mac(cfg.secret, 'account:' + user)
     if (cfg.account && cfg.account !== userScope) return direct()
     const size = Buffer.byteLength(init.body)
+    const hasImages = init.body.includes('data:image/') && init.body.includes('image_url')
+    const longText = size >= (cfg.textMinBytes ?? 32768) && (cfg.localTest || cfg.textEnabled === true)
+    if (!hasImages && !longText) return direct()
     if (size > MAX || size + activeBytes > cfg.maxWorkingBytes) return direct()
     const scope = mac(
       cfg.secret,
@@ -196,15 +202,18 @@ export function relayClient(cfg, log = (event) => console.log('RELAY ' + JSON.st
     activeBytes += size
     try {
       const { parts, ids, imgs, sha } = split(Buffer.from(init.body), model)
-      if (!imgs.size) return direct()
+      if (!imgs.size && !longText) return direct()
       const common = { model, endpoint: url, routeId: cfg.routeId, trace: id }
       phase = 'probe'
-      const ack = await probeImages({ send, scope, common, imgs, signal, log, secret: cfg.secret })
+      const plan = longText && cfg.textCache !== false ? textPlan(parts, cfg.textMinBytes) : undefined
+      const textIds = plan ? [...plan.blocks.keys()] : undefined
+      const ack = await probeCache({ send, scope, common, imgs, signal, log, secret: cfg.secret, textIds })
       if (!ack) {
         log({ id, at: Date.now(), fallback: 'provider_route' })
         return direct()
       }
       wire += ack.wire
+      if (!imgs.size && !ack.gzip) return direct()
       let missing = ack.missing
       const n = init.headers['x-okpa-proof-nonce'],
         digest = init.headers['x-okpa-request-hash']
@@ -215,6 +224,10 @@ export function relayClient(cfg, log = (event) => console.log('RELAY ' + JSON.st
       for (let k = 0; k < 2; k++) {
         signal.throwIfAborted()
         const images = Object.fromEntries(missing.map((id) => [id, imgs.get(id)]))
+        const missingBlocks = k && ack.textMissing ? textIds?.map((_, i) => i) : ack.textMissing
+        const delta = deltaFor(plan, missingBlocks)
+        const blocks = delta ? textIds.length : 0,
+          blockHits = delta ? blocks - missingBlocks.length : 0
         const pack = {
           op: 'call',
           accept: init.headers.accept,
@@ -225,11 +238,17 @@ export function relayClient(cfg, log = (event) => console.log('RELAY ' + JSON.st
           challenge,
           authorization,
           ...common,
+          ...delta,
         }
+        phase = 'encode'
+        const startEncode = now()
+        const encoded = await encodeContent(pack, ack.gzip && cfg.compress !== false)
+        const encodeMs = elapsed(startEncode)
+        signal.throwIfAborted()
         if (!cfg.localTest && (!existsSync(cfg.gate) || existsSync(cfg.pause))) return direct()
         phase = 'dispatch'
         sent = true
-        const { res, nonce, wire: count } = await send(scope, pack, signal)
+        const { res, nonce, wire: count } = await send(scope, pack, signal, { encoded })
         wire += count
         if (res.statusCode === 503 && res.headers['x-relay-unsent'] === mac(cfg.secret, 'route:' + nonce)) {
           sent = false
@@ -254,6 +273,10 @@ export function relayClient(cfg, log = (event) => console.log('RELAY ' + JSON.st
           id,
           ...ack.stats,
           bytes: size,
+          encoding: encoded ? 'gzip1' : 'json',
+          encodeMs,
+          blocks,
+          blockHits,
           images: imgs.size,
           hits: imgs.size - missing.length,
           wire,

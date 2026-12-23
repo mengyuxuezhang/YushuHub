@@ -52,8 +52,10 @@ export function split(buf, model) {
 }
 export const IMAGE_TTL_MS = 6 * 60 * 60 * 1000
 export class ImageStore {
-  constructor(limit = 64 * 1024 * 1024, ttl = IMAGE_TTL_MS) {
+  constructor(limit = 64 * 1024 * 1024, ttl = IMAGE_TTL_MS, entries = 2048) {
     check(Number.isSafeInteger(ttl) && ttl > 0)
+    check(Number.isSafeInteger(entries) && entries > 0)
+    this.entries = entries
     this.limit = limit
     this.ttl = ttl
     this.map = new Map()
@@ -89,12 +91,113 @@ export class ImageStore {
     if (size > this.limit) return
     const k = scope + ':' + id
     this.remove(k)
-    while (this.map.size >= 2048 || this.bytes + size > this.limit) this.remove(this.map.keys().next().value)
+    while (this.map.size >= this.entries || this.bytes + size > this.limit)
+      this.remove(this.map.keys().next().value)
     this.map.set(k, { size, data, until: Date.now() + this.ttl })
     this.bytes += size
   }
 }
-export function restore(pack, cache, scope, model) {
+// Boundaries follow the content, so an edit near the beginning does not invalidate every later block.
+// The rolling value chooses offsets only. SHA-256 identifies payloads and checks the final byte sequence.
+const gear = Uint32Array.from({ length: 256 }, (_, i) => parseInt(hash('boundary:' + i).slice(0, 8), 16))
+const MIN_BLOCK = 8192,
+  MAX_BLOCK = 65536,
+  MAX_REFS = 1024
+export function textPlan(parts, threshold = 32768) {
+  if (parts.reduce((n, s) => n + Buffer.byteLength(s), 0) < threshold) return
+  const blocks = new Map()
+  let count = 0
+  const layout = parts.map((str) => {
+    if (Buffer.byteLength(str) < MIN_BLOCK) return str
+    const bytes = Buffer.from(str),
+      refs = []
+    let start = 0,
+      rolling = 0
+    for (let i = 0; i < bytes.length; i++) {
+      rolling = ((rolling << 1) + gear[bytes[i]]) >>> 0
+      const width = i + 1 - start
+      if (width < MIN_BLOCK || ((rolling & 16383) !== 0 && width < MAX_BLOCK - 3)) continue
+      if ((bytes[i + 1] & 192) === 128) continue
+      const chunk = bytes.subarray(start, i + 1),
+        id = hash(chunk)
+      blocks.set(id, chunk.toString())
+      refs.push(id)
+      count++
+      start = i + 1
+      rolling = 0
+    }
+    if (start < bytes.length) {
+      const chunk = bytes.subarray(start),
+        id = hash(chunk)
+      blocks.set(id, chunk.toString())
+      refs.push(id)
+      count++
+    }
+    return refs
+  })
+  return blocks.size && count <= MAX_REFS ? { layout, blocks } : undefined
+}
+export function probeText(store, scope, ids) {
+  if (!ids || !store) return
+  check(Array.isArray(ids) && ids.length <= MAX_REFS && ids.every(validId))
+  const missing = []
+  for (let i = 0; i < ids.length; i++) if (store.get(scope, ids[i]) === undefined) missing.push(i)
+  return missing
+}
+export function deltaFor(plan, missing) {
+  if (!plan || !missing) return
+  const ids = [...plan.blocks.keys()]
+  check(Array.isArray(missing) && missing.length <= ids.length && new Set(missing).size === missing.length)
+  check(missing.every((i) => Number.isInteger(i) && i >= 0 && i < ids.length))
+  const blocks = Object.fromEntries(missing.map((i) => [ids[i], plan.blocks.get(ids[i])]))
+  return { parts: plan.layout, blocks }
+}
+export function restore(pack, cache, scope, model, textCache) {
+  if (pack.blocks === undefined) return restoreImages(pack, cache, scope, model)
+  check(textCache && pack.blocks && typeof pack.blocks === 'object' && !Array.isArray(pack.blocks))
+  check(Array.isArray(pack.parts) && pack.parts.length <= 129)
+  const offered = Object.keys(pack.blocks)
+  check(offered.length <= MAX_REFS && offered.every(validId))
+  let total = 0,
+    refs = 0
+  const used = new Set(),
+    parts = []
+  for (const part of pack.parts) {
+    if (typeof part === 'string') {
+      total += Buffer.byteLength(part)
+      check(total <= MAX, 413)
+      parts.push(part)
+      continue
+    }
+    check(Array.isArray(part) && part.length > 0 && (refs += part.length) <= MAX_REFS)
+    const values = []
+    for (const id of part) {
+      check(validId(id))
+      let value
+      if (Object.hasOwn(pack.blocks, id)) {
+        value = pack.blocks[id]
+        check(
+          typeof value === 'string' &&
+            value.length > 0 &&
+            Buffer.byteLength(value) <= MAX_BLOCK &&
+            hash(value) === id,
+          422,
+        )
+        used.add(id)
+      } else value = textCache.get(scope, id)
+      if (value === undefined) return { missing: [], textMiss: true }
+      total += Buffer.byteLength(value)
+      check(total <= MAX, 413)
+      values.push(value)
+    }
+    parts.push(values.join(''))
+  }
+  check(used.size === offered.length)
+  const result = restoreImages({ ...pack, parts }, cache, scope, model)
+  if (result.buf) for (const id of used) textCache.put(scope, id, pack.blocks[id])
+  return result
+}
+function restoreImages(pack, cache, scope, model) {
   const { ids, parts, images, sha } = pack
   check(Array.isArray(ids) && ids.length <= 128 && ids.every(validId) && validId(sha))
   check(Array.isArray(parts) && parts.length === ids.length + 1 && parts.every((p) => typeof p === 'string'))
