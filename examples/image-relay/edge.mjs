@@ -35,7 +35,7 @@ const server = serve(
   cfg.host,
   cfg.port,
   cfg.path,
-  async (req, res, signal) => {
+  async (req, res, signal, touch) => {
     const t = now(),
       { scope, nonce, pack } = await unpack(cfg, req, seen)
     if (pack.op === 'health') {
@@ -114,7 +114,7 @@ const server = serve(
       'x-relay-restore': restored,
       'x-relay-receive': receive,
       'x-relay-upstream': elapsed(start),
-    })
+    }, touch)
   },
   cfg.concurrency,
 )

@@ -1,6 +1,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import { readFileSync } from 'node:fs'
+import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WIRE, check } from './codec.mjs'
@@ -62,7 +63,7 @@ export function target(raw, allowLoopback = false) {
   )
   return u
 }
-export function serve(host, port, path, handle, concurrency = 2) {
+export function serve(host, port, path, handle, concurrency = 2, idleMs = 300000) {
   let active = 0
   const server = http.createServer({ requestTimeout: 180000, headersTimeout: 15000 }, async (req, res) => {
     if (req.method !== 'POST' || req.url !== path) {
@@ -77,12 +78,18 @@ export function serve(host, port, path, handle, concurrency = 2) {
     }
     active++
     const abort = new AbortController()
-    const timeout = setTimeout(() => abort.abort(), 300000)
+    // Keep active streams alive without relaxing request upload or upstream socket timeouts.
+    const timeout = setTimeout(() => {
+      console.warn('EDGE ' + JSON.stringify({ event: 'idle_timeout', at: Date.now(), idleMs, headersSent: res.headersSent }))
+      abort.abort()
+    }, idleMs)
     res.once('close', () => {
       if (!res.writableFinished) abort.abort()
     })
     try {
-      await handle(req, res, abort.signal)
+      await handle(req, res, abort.signal, () => {
+        if (!abort.signal.aborted) timeout.refresh()
+      })
     } catch (e) {
       if (res.headersSent) res.destroy()
       else {
@@ -159,11 +166,18 @@ export function post(url, body, headers, signal, cfg = {}) {
     req.end(body)
   })
 }
-export async function forward(src, res, signal, headers = {}) {
+export async function forward(src, res, signal, headers = {}, touch = () => {}) {
   for (const k of ['content-type', 'content-encoding', 'retry-after', 'content-length', 'x-request-id']) {
     if (src.headers[k] !== undefined) headers[k] = src.headers[k]
   }
   res.writeHead(src.statusCode, { 'cache-control': 'no-store', 'x-accel-buffering': 'no', ...headers })
   res.flushHeaders()
-  await pipeline(src, res, { signal })
+  touch()
+  const activity = new Transform({
+    transform(chunk, _encoding, next) {
+      if (chunk.length) touch()
+      next(null, chunk)
+    },
+  })
+  await pipeline(src, activity, res, { signal })
 }
