@@ -1,6 +1,7 @@
 # 文档索引
 
 - [部署指南](DEPLOYMENT.md)
+- [可选的独立图片加速节点与离线示例](IMAGE_RELAY.md)
 - [开发指南](DEVELOPMENT.md)
 - [600 路模型并发优化与隔离验收](MODEL_CAPACITY_OPTIMIZATION_2026-11-12.md)
 - [版本发布与更新源](RELEASING.md)
