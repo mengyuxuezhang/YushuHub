@@ -42,6 +42,7 @@ export function createAndroidReleaseStarter({ authorize, begin, finish, readBuil
 }
 
 async function verifyUploadedAndroid(config, previewUrl, objectKey, file) {
+  if (config.provider === 's3') return verifyDirectArtifact(artifactObjectUrl(previewUrl, file.name), file, 'r2')
   if (config.provider === 'r2') return verifyR2ReleaseObject(config, objectKey, file)
   return verifyDirectArtifact(artifactObjectUrl(previewUrl, file.name), file, 'oss')
 }
@@ -53,7 +54,7 @@ export function createAndroidArtifactPublisher({ readSettings, readOssConfig, pu
     }
     const settings = await readSettings()
     const oss = await readOssConfig(settings)
-    const useOss = ['oss', 'r2'].includes(settings.artifactStorageMode)
+    const useOss = ['oss', 'r2', 's3'].includes(settings.artifactStorageMode)
     if (useOss && !oss.enabled) throw new Error('对象存储配置不完整')
     const relative = `android/${build.projectId}/${build.id}`
     const target = path.join(publicRoot, ...relative.split('/'))

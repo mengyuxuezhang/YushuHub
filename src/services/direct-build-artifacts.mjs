@@ -3,6 +3,7 @@ import { Agent, request } from 'node:https'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as delay } from 'node:timers/promises'
+import { delegateS3, signS3, validateS3Grant, multipartUpload, partBytes } from './s3-artifacts.mjs'
 import { AwsClient } from 'aws4fetch'
 import { androidBuildArtifacts, isAndroidBuildArtifact } from './android-build-artifacts.mjs'
 
@@ -79,6 +80,7 @@ export function makeR2UploadGrant(config, build, now = Date.now()) {
 
 export function validateUploadGrant(grant, projectId, localId) {
   if (typeof projectId !== 'string' || typeof localId !== 'string' || !BUILD_ID.test(projectId) || !BUILD_ID.test(localId)) return null
+  if (grant?.provider === 's3') return validateS3Grant(grant, projectId, localId)
   if (grant?.provider === 'shared-r2') return { provider: 'shared-r2' }
   const base = httpsUrl(grant?.publicUrl)
   const parts = typeof grant?.prefix === 'string' ? grant.prefix.split('/') : []
@@ -233,7 +235,8 @@ function sendR2Write(url, { headers, body, signal, onBytes }) {
 }
 
 export async function putR2ReleaseObject(config, key, { body, headers, onBytes }, send = sendR2Write) {
-  const sign = createR2ObjectSigner(config)
+  if (config.provider === 's3' && body?.size > partBytes) return multipartUpload(config, key, body, headers, onBytes)
+  const sign = config.provider === 's3' ? (key, method, headers) => signS3(config, key, method, headers) : createR2ObjectSigner(config)
   const requestHeaders = body ? headers : { 'content-length': '0', ...headers }
   const url = await sign(key, 'PUT', requestHeaders)
   // A stalled full upload may have written bytes already. Only retry the
@@ -296,7 +299,7 @@ async function requestArtifactHeaders(url, { method, headers, retryR2, send }) {
     let retry
     try {
       response = await send(url, { method, headers, redirect: 'error', signal: AbortSignal.timeout(15_000) })
-      retry = response.status === 408 || response.status === 504
+      retry = [408, 429, 502, 503, 504].includes(response.status)
     } catch (error) {
       response = null
       retry = isTransientR2Error(error)
@@ -330,10 +333,15 @@ export async function verifyDirectArtifact(url, file, provider, fetchImpl, heade
   }
 }
 
-export function makeDirectUploadService({ readGrant, readR2 = readBuildR2, fetchImpl }) {
+export function makeDirectUploadService({ readGrant, readR2 = readBuildR2, fetchImpl, s3Directory }) {
   return {
-    async plan(build, files) {
+    async plan(build, files, supportsS3 = false) {
       const grant = await readGrant(build)
+      if (grant?.provider === 's3') {
+        if (!supportsS3) return null
+        if (!validUploadFiles(files, build.target)) throw new Error('S3 构建清单无效')
+        return delegateS3(grant, 'plan', build.target, files, s3Directory, fetchImpl)
+      }
       const signR2 = grant?.provider === 'r2' ? delegatedR2Signer(grant) : grant?.provider === 'shared-r2' ? readR2() : null
       if (grant?.provider !== 'oss' && !signR2) return null
       if (!validUploadFiles(files, build.target)) throw new Error('直传构建产物清单无效')
@@ -355,6 +363,9 @@ export function makeDirectUploadService({ readGrant, readR2 = readBuildR2, fetch
         throw new Error('直传构建回执与产物清单不一致')
       }
       const grant = await readGrant(build)
+      if (receipt.provider === 's3' && grant?.provider === 's3') {
+        return delegateS3(grant, 'accept', build.target, files, s3Directory, fetchImpl)
+      }
       if (receipt.provider === 'oss' && grant?.provider === 'oss') {
         const bucketPrefix = new URL(grant.prefix + '/', grant.url)
         await Promise.all(files.map(file => verifyDirectArtifact(artifactObjectUrl(bucketPrefix, file.name), file, 'oss', fetchImpl)))

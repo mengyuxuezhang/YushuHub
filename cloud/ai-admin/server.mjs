@@ -176,7 +176,8 @@ import { buildListSearch } from '../../src/services/list-search.mjs'
 import { canManageBuiltinRoleTemplates } from '../../src/services/role-template-lifecycle.mjs'
 import { remoteBuildMetadataPatch } from '../../src/services/build-record-sync.mjs'
 import { resolveBuildBrandAssets } from '../../src/services/build-brand-assets.mjs'
-import { makeDirectUploadService, makeOssUploadGrant, makeR2UploadGrant, normalizeR2ReleaseConfig, privateUploadField, probeR2DevelopmentArtifact, putR2ReleaseObject, sameBucketBuildPrefix, validateUploadGrant } from '../../src/services/direct-build-artifacts.mjs'
+import { destinations, makeS3Grant, registerS3Routes, s3Profiles } from '../../src/services/s3-artifacts.mjs'
+import { validUploadFiles, r2UploadHeaders, verifyDirectArtifact, makeDirectUploadService, makeOssUploadGrant, makeR2UploadGrant, normalizeR2ReleaseConfig, privateUploadField, probeR2DevelopmentArtifact, putR2ReleaseObject, sameBucketBuildPrefix, validateUploadGrant } from '../../src/services/direct-build-artifacts.mjs'
 import { startBuildCenterSyncScheduler } from '../../src/services/build-center-sync-scheduler.mjs'
 import { isPaginationRequested, pageResult, parsePagination } from '../../src/utils/pagination.mjs'
 import {
@@ -1404,6 +1405,7 @@ function normalizePlatformSettings(row = {}) {
     }),
     ossPrefix: trimSlashes(row.oss_prefix || defaultPlatformSettings.ossPrefix),
     r2Storage: parseJson(row.r2_storage_json, {}) || {},
+    s3Storage: parseJson(row.s3_storage_json, {}) || {},
     modelGatewayBaseUrl: String(row.model_gateway_base_url || defaultPlatformSettings.modelGatewayBaseUrl),
     modelUsageBaseUrl: String(row.model_usage_base_url || defaultPlatformSettings.modelUsageBaseUrl),
     modelGatewayKey: String(row.model_gateway_key || ''),
@@ -1421,6 +1423,11 @@ function normalizePlatformSettings(row = {}) {
 function sanitizePlatformSettings(settings, options = {}) {
   const safe = { ...(settings || {}) }
   delete safe.r2Storage
+  delete safe.s3Storage
+  if (options.includeBuildCenter && settings?.s3Storage) {
+    const { endpoint, bucket, accessKeyId, region, prefix, backupR2, encryptedSecret } = settings.s3Storage
+    safe.s3Storage = { endpoint, bucket, accessKeyId, region, prefix, backupR2, secretConfigured: Boolean(encryptedSecret) }
+  }
   if (options.includeBuildCenter && settings?.r2Storage) {
     const { endpoint, bucket, accessKeyId, publicBaseUrl, prefix, encryptedSecret } = settings.r2Storage
     safe.r2Storage = { endpoint, bucket, accessKeyId, publicBaseUrl, prefix, secretConfigured: Boolean(encryptedSecret) }
@@ -4390,6 +4397,7 @@ async function prepareBuildCenterBrand(build, project, user, publicUrls = {}) {
 async function projectArtifactUploadGrant(build) {
   if (build.target === 'combined') return null
   const settings = await getPlatformSettings('platform')
+  if (settings.artifactStorageMode === 's3') return makeS3Grant(await getObjectArtifactConfig(settings), build)
   if (settings.artifactStorageMode === 'r2') {
     const grant = makeR2UploadGrant(await getObjectArtifactConfig(settings), build)
     if (!grant) throw new Error('Cloudflare R2 安装包存储配置不完整')
@@ -4817,7 +4825,10 @@ async function savePlatformSettings(userId, input) {
   const modelGatewayKey = preserveConfiguredSecret(input.modelGatewayKey, existing.modelGatewayKey, Boolean(modelGatewayBaseUrl))
   const modelPointsPerUsd = Number(input.modelPointsPerUsd || defaultPlatformSettings.modelPointsPerUsd)
   const artifactStorageMode = normalizeArtifactStorageMode(input.artifactStorageMode || existing.artifactStorageMode)
-  const r2Storage = await saveR2ArtifactSettings(id, input.r2Storage, existing.r2Storage, artifactStorageMode === 'r2')
+  const r2Storage = await saveR2ArtifactSettings(id, input.r2Storage, existing.r2Storage, artifactStorageMode === 'r2' || (artifactStorageMode === 's3' && input.s3Storage?.backupR2 === true))
+  const s3Storage = artifactStorageMode === 's3' && input.s3Storage
+    ? await artifactProfiles.save(input.s3Storage, existing.s3Storage, r2Storage) : existing.s3Storage
+  if (artifactStorageMode === 's3' && !s3Storage?.profile) throw new Error('请配置 S3 对象存储')
   const ossAccessKeyId = String(input.ossAccessKeyId || '').trim()
   const rawOssAccessKeySecret = String(input.ossAccessKeySecret || '').trim()
   const ossAccessKeySecret = rawOssAccessKeySecret || (ossAccessKeyId ? existing.ossAccessKeySecret : '')
@@ -4868,6 +4879,7 @@ async function savePlatformSettings(userId, input) {
     oss_public_base_url: ossPublicBaseUrl,
     oss_prefix: ossPrefix,
     r2_storage_json: JSON.stringify(r2Storage),
+    s3_storage_json: JSON.stringify(s3Storage),
     model_gateway_base_url: modelGatewayBaseUrl,
     model_usage_base_url: modelUsageBaseUrl,
     model_gateway_key: modelGatewayKey,
@@ -4882,8 +4894,8 @@ async function savePlatformSettings(userId, input) {
   })
   await db().query(
     `INSERT INTO ai_platform_settings
-      (id, system_name, system_subtitle, login_title, login_subtitle, login_background_url, login_panel_color, login_content_json, primary_color, logo_text, login_crystal_faces_json, build_center_url, build_center_supplier_id, build_center_token, artifact_storage_mode, oss_access_key_id, oss_access_key_secret, oss_bucket, oss_endpoint, oss_public_base_url, oss_prefix, model_gateway_base_url, model_usage_base_url, model_gateway_key, model_points_per_usd, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, smtp_from_name, smtp_from_email, r2_storage_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, system_name, system_subtitle, login_title, login_subtitle, login_background_url, login_panel_color, login_content_json, primary_color, logo_text, login_crystal_faces_json, build_center_url, build_center_supplier_id, build_center_token, artifact_storage_mode, oss_access_key_id, oss_access_key_secret, oss_bucket, oss_endpoint, oss_public_base_url, oss_prefix, model_gateway_base_url, model_usage_base_url, model_gateway_key, model_points_per_usd, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass, smtp_from_name, smtp_from_email, r2_storage_json, s3_storage_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE
       system_name = VALUES(system_name),
       system_subtitle = VALUES(system_subtitle),
@@ -4916,7 +4928,7 @@ async function savePlatformSettings(userId, input) {
       smtp_pass = IF(VALUES(smtp_pass) = '', smtp_pass, VALUES(smtp_pass)),
       smtp_from_name = VALUES(smtp_from_name),
       smtp_from_email = VALUES(smtp_from_email),
-      r2_storage_json = VALUES(r2_storage_json)`,
+      r2_storage_json = VALUES(r2_storage_json), s3_storage_json = VALUES(s3_storage_json)`,
     [
       id,
       settings.systemName,
@@ -4951,6 +4963,7 @@ async function savePlatformSettings(userId, input) {
       settings.smtpFromName,
       settings.smtpFromEmail,
       JSON.stringify(settings.r2Storage),
+      JSON.stringify(settings.s3Storage),
     ],
   )
   return getPlatformSettings(id)
@@ -5913,6 +5926,7 @@ async function saveR2ArtifactSettings(id, input, existing, selected) {
 }
 
 async function getObjectArtifactConfig(settings) {
+  if (settings.artifactStorageMode === 's3') return artifactProfiles.load(settings.s3Storage?.profile)
   if (settings.artifactStorageMode !== 'r2') return getOssArtifactConfig(settings)
   const config = normalizeR2ReleaseConfig(settings.r2Storage)
   if (!config.enabled) return config
@@ -5924,7 +5938,11 @@ async function getObjectArtifactConfig(settings) {
 }
 
 async function uploadArtifactObject(config, filePath, key, onProgress) {
-  if (config.provider !== 'r2') return uploadFileToAliyunOss(config, filePath, key, onProgress)
+  if (config.provider === 's3' && config.backup) {
+    const [, [backup, mirrorKey]] = destinations(config, key)
+    await uploadArtifactObject(backup, filePath, mirrorKey)
+  }
+  if (!['r2', 's3'].includes(config.provider)) return uploadFileToAliyunOss(config, filePath, key, onProgress)
   const digest = crypto.createHash('sha256')
   for await (const chunk of fs.createReadStream(filePath)) digest.update(chunk)
   const size = (await fsp.stat(filePath)).size
@@ -5953,7 +5971,11 @@ async function uploadArtifactObject(config, filePath, key, onProgress) {
 }
 
 async function copyArtifactObject(config, source, target) {
-  if (config.provider !== 'r2') return copyAliyunOssObject(config, source, target)
+  if (config.provider === 's3' && config.backup) {
+    const [, [backup, mirrorKey]] = destinations(config, target)
+    await copyArtifactObject(backup, destinations(config, source)[1][1], mirrorKey)
+  }
+  if (!['r2', 's3'].includes(config.provider)) return copyAliyunOssObject(config, source, target)
   await putR2ReleaseObject(config, target, { headers: { 'x-amz-copy-source': '/' + config.bucket + '/' + encodeOssObjectKey(source) } })
 }
 
@@ -6142,7 +6164,7 @@ async function uploadBuildDirToOss(config, sourceDir, projectId, files, channel,
 
 async function copyBuildObjectsWithinOss(config, build, files, channel, onProgress = null) {
   if (!config?.enabled) throw new Error('OSS 未配置完整')
-  const objectPrefix = [config.prefix, channel, build.projectId].filter(Boolean).join('/')
+  const objectPrefix = [config.prefix, channel, build.projectId, config.provider === 's3' ? build.id : ''].filter(Boolean).join('/')
   const names = files.map((file) => path.basename(String(file))).filter(Boolean)
   const sources = names.map((name) => ({ name, sourceKey: ossObjectKeyFromPublicUrl(config, build.publicUrl, name) }))
   if (sources.some((item) => !item.sourceKey)) throw new Error('测试包不在当前代理的存储桶内，无法服务端复制')
@@ -6618,7 +6640,7 @@ async function releaseBuild(build, user) {
   }
 
   const releaseUrl = useOss
-    ? await uploadBuildDirToOss(ossConfig, targetDir, build.projectId, copied, 'ai', (progress) => updateBuild(build.id, {
+    ? await uploadBuildDirToOss(ossConfig, targetDir, ossConfig.provider === 's3' ? build.projectId + '/' + build.id : build.projectId, copied, 'ai', (progress) => updateBuild(build.id, {
         transferProgress: {
           phase: 'release',
           status: progress.status || 'uploading',
@@ -6953,6 +6975,8 @@ const voicePool = {
 registerUpstreamAccountRoutes(app, new UpstreamAccountService(voicePool))
 const voiceCredentialVault = new ModelCredentialVault(MODEL_CREDENTIAL_KEY_PATH)
 const artifactCredentialVault = new ModelCredentialVault(path.join(repoRoot, 'data', 'artifact-storage.key'))
+const artifactProfiles = s3Profiles({ directory: path.join(repoRoot,'data'), vault:artifactCredentialVault, adminBaseUrl:PUBLIC_ADMIN_BASE_URL })
+registerS3Routes(app, artifactProfiles, { validUploadFiles, r2UploadHeaders, verifyDirectArtifact })
 const voiceOperations = new VoiceOperationRepository(voicePool)
 const pricingPlanRepository = new PricingPlanRepository(voicePool)
 const voiceContexts = new VoiceModelContext({ pool: voicePool, vault: voiceCredentialVault, allowedModels: allowedProviderModelIdSetForUser, pricingPlans: pricingPlanRepository })
@@ -7058,6 +7082,7 @@ registerAdminBusinessRoutes(app, {
 
 const resourcesRuntime = resourceRuntime({ client: CENTER_SUPPLIER_MANAGEMENT_ENABLED ? null : authorizationRuntime?.client, database: db, resolveOrganization: organizationRepository.findOrganizationById, readBuild: findBuildById })
 const directBuildUploads = makeDirectUploadService({
+  s3Directory: path.join(repoRoot, 'data'),
   readGrant: async build => {
     if (!build.centerSupplierId && !build.remoteBuildId && !build.delegatedToCenter) return projectArtifactUploadGrantForClaim(build)
     if (!build.centerLocalBuildId) return null

@@ -566,7 +566,7 @@ export function registerBuildRoutes(app, deps) {
         res.status(403).json({ success: false, error: '当前 Worker 无权为此任务上传产物' })
         return
       }
-      const plan = build.target === 'combined' ? null : await directBuildUploads?.plan(build, req.body?.files)
+      const plan = build.target === 'combined' ? null : await directBuildUploads?.plan(build, req.body?.files, req.body?.s3 === true)
       res.json({ success: true, data: plan || null })
     } catch (err) {
       res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) })

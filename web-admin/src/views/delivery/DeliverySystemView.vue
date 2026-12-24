@@ -107,7 +107,11 @@ const meta = {
         <article class="panel-card"><span>构建中心</span><strong>{{ d.settings.value.buildCenterConfigured ? `已配置${d.settings.value.buildCenterConfigSource === 'environment' ? '（环境变量）' : d.settings.value.buildCenterConfigSource === 'mixed' ? '（混合来源）' : ''}` : "未配置" }}</strong><small>{{ d.settings.value.effectiveBuildCenterUrl || "使用本地构建" }}</small><BuildCenterLicense /></article>
         <article class="panel-card">
           <span>安装包存储</span>
-          <template v-if="d.settings.value.artifactStorageMode === 'r2'">
+          <template v-if="d.settings.value.artifactStorageMode === 's3'">
+            <strong>自建 S3{{ d.settings.value.s3Storage?.backupR2 ? " + R2 备用" : "" }}</strong>
+            <small>{{ d.settings.value.s3Storage?.bucket }} · {{ d.settings.value.s3Storage?.endpoint }}</small>
+          </template>
+          <template v-else-if="d.settings.value.artifactStorageMode === 'r2'">
             <strong>Cloudflare R2</strong>
             <small>{{ d.settings.value.r2Storage?.bucket || "未配置 Bucket" }} · {{ d.settings.value.r2Storage?.publicBaseUrl || "未配置下载域名" }}</small>
           </template>

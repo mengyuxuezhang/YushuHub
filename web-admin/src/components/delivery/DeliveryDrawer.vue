@@ -21,7 +21,7 @@ defineEmits<{ close: []; save: []; testSmtp: []; 'update:smtpTestEmail': [value:
       </section>
       <section class="form-section artifact-storage-section">
         <div><h3>安装包存储</h3><p>选择构建产物保存位置；已有安装包不会因切换存储方式而迁移。</p></div>
-        <label><span>存储方式</span><select v-model="form.artifactStorageMode"><option value="local">本地目录</option><option value="oss">阿里云 OSS</option><option value="r2">Cloudflare R2</option></select></label>
+        <label><span>存储方式</span><select v-model="form.artifactStorageMode"><option value="local">本地目录</option><option value="oss">阿里云 OSS</option><option value="r2">Cloudflare R2</option><option value="s3">自建 S3 兼容存储</option></select></label>
         <div v-if="form.artifactStorageMode === 'oss'" class="form-grid-v2">
           <label><span>AccessKey ID</span><input v-model.trim="form.ossAccessKeyId" autocomplete="off" /></label>
           <label><span>AccessKey Secret</span><input v-model="form.ossAccessKeySecret" type="password" autocomplete="new-password" :placeholder="form.ossAccessKeySecretConfigured ? '已配置，留空保持不变' : '请输入 AccessKey Secret'" /><small v-if="form.ossAccessKeySecretConfigured">如更换 AccessKey ID，请同时填写对应的新 Secret。</small></label>
@@ -30,7 +30,16 @@ defineEmits<{ close: []; save: []; testSmtp: []; 'update:smtpTestEmail': [value:
           <label><span>公开访问域名</span><input v-model.trim="form.ossPublicBaseUrl" placeholder="https://下载域名或 Bucket 地址" /><small>用于生成测试包和正式包的下载链接。</small></label>
           <label><span>对象目录前缀</span><input v-model.trim="form.ossPrefix" placeholder="agent/ai" /></label>
         </div>
-        <div v-if="form.artifactStorageMode === 'r2'" class="form-grid-v2">
+        <div v-if="form.artifactStorageMode === 's3'" class="form-grid-v2">
+          <label><span>S3 服务地址</span><input v-model.trim="form.s3Storage.endpoint" placeholder="https://storage.example.com" /><small>使用 HTTPS 和路径式寻址。请先在管理端及构建机登记可信地址。</small></label>
+          <label><span>Bucket</span><input v-model.trim="form.s3Storage.bucket" autocomplete="off" /></label>
+          <label><span>区域</span><input v-model.trim="form.s3Storage.region" placeholder="us-east-1" /></label>
+          <label><span>对象目录前缀（可选）</span><input v-model.trim="form.s3Storage.prefix" placeholder="releases" /></label>
+          <label><span>Access Key ID</span><input v-model.trim="form.s3Storage.accessKeyId" autocomplete="off" /></label>
+          <label><span>Secret Access Key</span><input v-model="form.s3Storage.secretAccessKey" type="password" autocomplete="new-password" :placeholder="form.s3Storage.secretConfigured ? '已配置，留空保持不变' : '请输入密钥'" /></label>
+          <label><span><input v-model="form.s3Storage.backupR2" type="checkbox" /> 同时备份到 Cloudflare R2</span><small>启用后，两端均验收成功才发布。主存储探测失败时，新下载切到备用。</small></label>
+        </div>
+        <div v-if="form.artifactStorageMode === 'r2' || (form.artifactStorageMode === 's3' && form.s3Storage.backupR2)" class="form-grid-v2">
           <label><span>Bucket</span><input v-model.trim="form.r2Storage.bucket" placeholder="例如 agent-builds" /></label>
           <label><span>S3 Endpoint</span><input v-model.trim="form.r2Storage.endpoint" placeholder="https://账号ID.r2.cloudflarestorage.com" /></label>
           <label><span>Access Key ID</span><input v-model.trim="form.r2Storage.accessKeyId" autocomplete="off" /></label>

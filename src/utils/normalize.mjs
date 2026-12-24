@@ -17,7 +17,7 @@ export function trimSlashes(value) {
 
 export function normalizeArtifactStorageMode(value) {
   const mode = String(value || '').trim()
-  return ['oss', 'r2'].includes(mode) ? mode : 'local'
+  return ['oss', 'r2', 's3'].includes(mode) ? mode : 'local'
 }
 
 export function normalizeOssPublicBaseUrl({ bucket, endpoint, publicBaseUrl }) {

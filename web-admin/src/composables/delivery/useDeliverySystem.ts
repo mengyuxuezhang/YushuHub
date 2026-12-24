@@ -324,6 +324,7 @@ export function useDeliverySystem(section: DeliverySection) {
       buildCenterToken: "",
       ossAccessKeySecret: "",
       r2Storage: { ...settings.value.r2Storage, secretAccessKey: "" },
+      s3Storage: { ...settings.value.s3Storage, secretAccessKey: "" },
       smtpPass: "",
       modelGatewayKey: "",
     });
