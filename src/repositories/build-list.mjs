@@ -1,4 +1,5 @@
 import { buildStatusColumns } from '../services/build-status-view.mjs'
+import { liveTransferColumn } from './build-transfer-progress.mjs'
 import { buildListSearch } from '../services/list-search.mjs'
 import { isPaginationRequested, pageResult, parsePagination } from '../utils/pagination.mjs'
 
@@ -12,7 +13,7 @@ export async function readBuildList(database, user, options) {
   const platform = user.organizationContext?.dataScope === 'platform'
   const columns = options.view === 'list' || options.view === 'summary'
     ? buildStatusColumns('b.', { includeLog: options.view === 'list' })
-    : 'b.*'
+    : `b.*, ${liveTransferColumn('b.')}`
   const canOperate = platform
     ? "CASE WHEN b.owner_user_id = ? AND (b.center_supplier_id IS NULL OR b.center_supplier_id = '') THEN 1 ELSE 0 END"
     : '1'

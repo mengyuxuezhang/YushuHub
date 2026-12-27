@@ -1,4 +1,5 @@
 import { mysqlStateStore } from '../../repositories/authorization-state.mjs'
+import { liveTransferColumn } from '../../repositories/build-transfer-progress.mjs'
 import { digest, failure, identifier } from './protocol.mjs'
 import crypto from 'node:crypto'
 
@@ -9,7 +10,7 @@ export function buildResourceIdentity(project, requestedBy, version, key, target
 export async function lockBuildProject(connection, project, target = 'combined') {
   const [[locked]] = await connection.query('SELECT organization_id FROM ai_projects WHERE id=? FOR UPDATE', [project.id])
   if (!locked || locked.organization_id !== project.organizationId) throw failure('BUILD_SCOPE_CHANGED', '项目归属已经变化，请刷新后重试', 409)
-  const [[active]] = await connection.query("SELECT * FROM ai_builds WHERE project_id=? AND build_target=? AND status IN ('queued','running') LIMIT 1", [project.id, target])
+  const [[active]] = await connection.query(`SELECT ai_builds.*, ${liveTransferColumn()} FROM ai_builds WHERE project_id=? AND build_target=? AND status IN ('queued','running') LIMIT 1`, [project.id, target])
   return active || null
 }
 export async function assertProjectUserRetention(connection, id) {

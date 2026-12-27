@@ -7,6 +7,7 @@ import { restartAuthorizationConnection } from '../../src/services/authorization
 import { officialAuthorization, officialRequest } from '../../src/services/authorization/official-services.mjs'
 import { findSubmittedCenterBuild, centerSubmissionPatch, recoverUnlinkedCenterBuilds } from '../../src/services/build-submission-recovery.mjs'
 import { readBuildList } from '../../src/repositories/build-list.mjs'
+import { createBuildTransfer, liveTransferColumn, persistTransferTransition } from '../../src/repositories/build-transfer-progress.mjs'
 import { readProjectBuildSummaries } from '../../src/repositories/project-build-summaries.mjs'
 import { createBuildSyncCoordinator, syncBeforeBuildList } from '../../src/services/build-sync-coordinator.mjs'
 import { createAuthorizationRuntime, licenseAllowsPermission, licenseBusinessGuard } from '../../src/services/authorization/runtime.mjs'
@@ -1076,6 +1077,7 @@ function normalizeProject(row, publicAdminBaseUrl = PUBLIC_ADMIN_BASE_URL) {
 
 function normalizeBuild(row) {
   if (!row) return null
+  const liveProgress = parseJson(row.live_transfer_progress, null)
   const storedBrand = parseJson(row.brand_json, null)
   if (storedBrand && typeof storedBrand === 'object') delete storedBrand[privateUploadField]
   const build = {
@@ -1103,7 +1105,7 @@ function normalizeBuild(row) {
     androidRelease: parseJson(row.android_release, null),
     androidBuildError: redactPublicBuildLog(row.android_build_error),
     files: parseJson(row.files, []),
-    transferProgress: parseJson(row.transfer_progress, null),
+    transferProgress: liveProgress ?? parseJson(row.transfer_progress, null),
     brand: storedBrand && typeof storedBrand === 'object' ? { ...storedBrand, clientMode: 'personal' } : storedBrand,
     remoteBuildId: row.remote_build_id || '',
     centerSupplierId: row.center_supplier_id || '',
@@ -1114,7 +1116,7 @@ function normalizeBuild(row) {
     finishedAt: row.finished_at,
     releasedAt: row.released_at,
     createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    updatedAt: Date.parse(liveProgress?.updatedAt) > new Date(row.updated_at).getTime() ? liveProgress.updatedAt : row.updated_at,
   }
   if (build.target === 'android' && androidBuildArtifacts(build.files)[1]?.endsWith('-brand.zip')) {
     build.androidSourceUrl = androidSharedSource({
@@ -4477,7 +4479,7 @@ async function resetBuildForRetry(buildId, extraPatch = {}, options) {
 }
 
 async function findBuildById(id, connection = null) {
-  const [rows] = await (connection || db()).query('SELECT * FROM ai_builds WHERE id = ? LIMIT 1', [id])
+  const [rows] = await (connection || db()).query(`SELECT ai_builds.*, ${liveTransferColumn()} FROM ai_builds WHERE id = ? LIMIT 1`, [id])
   return normalizeBuild(rows[0])
 }
 
@@ -4485,8 +4487,8 @@ async function findActiveBuildForProject(projectId, user, target = 'combined') {
   const platformScope = user.organizationContext?.dataScope === 'platform'
   const ownerUserId = user.organizationContext?.legacyOwnerUserId || user.id
   const sql = platformScope
-    ? `SELECT * FROM ai_builds WHERE project_id = ? AND build_target = ? AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1`
-    : `SELECT * FROM ai_builds WHERE project_id = ? AND owner_user_id = ? AND build_target = ? AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1`
+    ? `SELECT ai_builds.*, ${liveTransferColumn()} FROM ai_builds WHERE project_id = ? AND build_target = ? AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1`
+    : `SELECT ai_builds.*, ${liveTransferColumn()} FROM ai_builds WHERE project_id = ? AND owner_user_id = ? AND build_target = ? AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1`
   const params = platformScope ? [projectId, target] : [projectId, ownerUserId, target]
   const [rows] = await db().query(sql, params)
   return normalizeBuild(rows[0])
@@ -4496,8 +4498,9 @@ function localizeCenterBuildInBackground(local, remote, config, snapshot, metada
   if (localizingBuildIds.has(local.id)) return false
   localizingBuildIds.add(local.id)
   ;(async () => {
+    const transfer = createBuildTransfer(db(), local.id)
     const updateIfActive = async (patch) => {
-      return updateBuild(local.id, patch, { expectedStatus: ['queued', 'running'] })
+      return updateBuild(local.id, patch, { expectedStatus: 'running', finishAttempt: transfer.attemptId })
     }
     try {
       const started = await updateBuild(local.id, {
@@ -4517,14 +4520,12 @@ function localizeCenterBuildInBackground(local, remote, config, snapshot, metada
           totalBytes: 0,
           updatedAt: nowIso(),
         },
-      }, snapshot).catch(() => null)
+      }, { ...snapshot, startAttempt: transfer.attemptId }).catch(() => null)
       if (!started) return
-      const localized = await stageRemoteBuildArtifacts(started, remote)
-      await buildCenterApi(`/api/center/builds/${encodeURIComponent(remote.id)}/artifacts/cleanup`, {}, config).catch((err) => {
-        console.warn('[ai-admin] Failed to cleanup build center artifact:', err instanceof Error ? err.message : err)
-      })
-      await updateIfActive({
+      const localized = await stageRemoteBuildArtifacts(started, remote, transfer.report)
+      const completed = await updateIfActive({
         status: 'succeeded',
+        transferProgress: localized.transferProgress,
         log: localized.log || remote.log || local.log || '',
         error: '',
         artifactDir: localized.artifactDir || '',
@@ -4535,7 +4536,10 @@ function localizeCenterBuildInBackground(local, remote, config, snapshot, metada
         claimedBy: remote.claimedBy || '',
         startedAt: remote.startedAt || null,
         finishedAt: remote.finishedAt || null,
-      }).catch(() => {})
+      })
+      if (completed) await buildCenterApi(`/api/center/builds/${encodeURIComponent(remote.id)}/artifacts/cleanup`, {}, config).catch((err) => {
+        console.warn('[ai-admin] Failed to cleanup build center artifact:', err instanceof Error ? err.message : err)
+      })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       await updateIfActive({
@@ -4649,7 +4653,8 @@ async function listBuildsForUser(user, options = {}) {
   return Array.isArray(result) ? result.map(normalizeBuild) : { ...result, items: result.items.map(normalizeBuild) }
 }
 
-async function updateBuild(buildId, patch, { expectedStatus, expectedUpdatedAt } = {}) {
+async function updateBuild(buildId, patch, options = {}) {
+  const { expectedStatus, expectedUpdatedAt } = options
   const fields = []
   const values = []
   const map = {
@@ -4688,9 +4693,14 @@ async function updateBuild(buildId, patch, { expectedStatus, expectedUpdatedAt }
     fields.push("brand_json = CASE WHEN COALESCE(center_supplier_id, '') = '' AND COALESCE(remote_build_id, '') = '' THEN JSON_REMOVE(brand_json, ?) ELSE brand_json END")
     values.push(`$.${privateUploadField}`)
   }
+  if (patch.appendLog) {
+    fields.push("log = RIGHT(CONCAT(COALESCE(log, ''), ?), 120000)")
+    values.push(redactPublicBuildLog(patch.appendLog))
+  }
   if (fields.length === 0) return findBuildById(buildId)
   values.push(buildId)
   let condition = ''
+  if (options.startAttempt && patch.releaseStatus === 'publishing') condition += " AND release_status <> 'publishing'"
   if (expectedStatus) {
     const allowed = [expectedStatus].flat()
     condition = ` AND status IN (${allowed.map(() => '?').join(', ')})`
@@ -4700,8 +4710,13 @@ async function updateBuild(buildId, patch, { expectedStatus, expectedUpdatedAt }
     condition += ' AND updated_at = ?'
     values.push(toMysqlDateTime(expectedUpdatedAt))
   }
-  const [result] = await db().query(`UPDATE ai_builds SET ${fields.join(', ')} WHERE id = ?${condition}`, values)
-  if (condition && result.affectedRows === 0) return null
+  const sql = `UPDATE ai_builds SET ${fields.join(', ')} WHERE id = ?${condition}`
+  if (Object.hasOwn(patch, 'transferProgress')) {
+    if (!await persistTransferTransition(db(), buildId, sql, values, options)) return null
+  } else {
+    const [result] = await db().query(sql, values)
+    if (condition && result.affectedRows === 0) return null
+  }
   return findBuildById(buildId)
 }
 
@@ -6274,7 +6289,7 @@ async function cleanupStalePackageFiles(targetDir, keepNames, buildId, label) {
   return { removed }
 }
 
-async function stageRemoteBuildArtifacts(localBuild, remoteBuild) {
+async function stageRemoteBuildArtifacts(localBuild, remoteBuild, onProgress) {
   const settings = await getPlatformSettings('platform')
   const ossConfig = await getObjectArtifactConfig(settings)
   const useOss = settings.artifactStorageMode !== 'local'
@@ -6299,10 +6314,8 @@ async function stageRemoteBuildArtifacts(localBuild, remoteBuild) {
     if (!candidateFiles.length) throw new Error('对象存储直传产物不完整')
     const accessible = await Promise.all(candidateFiles.map(name => canAccessBuildFile(source, name)))
     if (!accessible.every(Boolean)) throw new Error('对象存储直传产物不可访问')
-    await updateBuild(localBuild.id, {
-      transferProgress: { phase: 'staging', status: 'completed', overallPercent: 100, updatedAt: nowIso() },
-    }).catch(() => {})
     return { artifactDir: '', publicUrl: source.publicUrl, files: candidateFiles,
+      transferProgress: { phase: 'staging', status: 'completed', overallPercent: 100, updatedAt: nowIso() },
       log: (remoteBuild.log || localBuild.log || '') + '[admin] 安装包已直传到本项目对象存储\n' }
   }
   await fsp.mkdir(targetDir, { recursive: true })
@@ -6310,19 +6323,17 @@ async function stageRemoteBuildArtifacts(localBuild, remoteBuild) {
   const updateTransferProgress = async (index, progress) => {
     const currentPercent = Number(progress.percent || 0)
     const overallPercent = Math.max(0, Math.min(100, Math.floor(((index + currentPercent / 100) / totalFiles) * 100)))
-    await updateBuild(localBuild.id, {
-      transferProgress: {
-        phase: 'staging',
-        status: progress.done ? 'file-complete' : 'transferring',
-        currentFile: progress.fileName || '',
-        currentFileIndex: index + 1,
-        totalFiles,
-        currentFilePercent: progress.done ? 100 : currentPercent,
-        overallPercent,
-        transferredBytes: Number(progress.transferredBytes || 0),
-        totalBytes: Number(progress.totalBytes || 0),
-        updatedAt: nowIso(),
-      },
+    await onProgress({
+      phase: 'staging',
+      status: progress.done ? 'file-complete' : 'transferring',
+      currentFile: progress.fileName || '',
+      currentFileIndex: index + 1,
+      totalFiles,
+      currentFilePercent: progress.done ? 100 : currentPercent,
+      overallPercent,
+      transferredBytes: Number(progress.transferredBytes || 0),
+      totalBytes: Number(progress.totalBytes || 0),
+      updatedAt: nowIso(),
     }).catch(() => {})
   }
   for (const [index, name] of candidateFiles.entries()) {
@@ -6339,46 +6350,10 @@ async function stageRemoteBuildArtifacts(localBuild, remoteBuild) {
     await cleanupStalePackageFiles(targetDir, copied, localBuild.id, '测试包')
   }
   if (useOss) {
-    await updateBuild(localBuild.id, {
-      transferProgress: {
-        phase: 'staging',
-        status: 'uploading',
-        currentFile: '正在上传到代理存储桶',
-        currentFileIndex: totalFiles,
-        totalFiles,
-        currentFilePercent: 100,
-        overallPercent: 100,
-        transferredBytes: 0,
-        totalBytes: 0,
-        updatedAt: nowIso(),
-      },
-    }).catch(() => {})
-  }
-  const publicUrl = useOss
-    ? await uploadBuildDirToOss(ossConfig, targetDir, previewKey, copied, 'ai-staging', (progress) => updateBuild(localBuild.id, {
-        transferProgress: {
-          phase: 'staging',
-          status: progress.status || 'uploading',
-          currentFile: progress.status === 'verifying' ? '正在校验代理 OSS 公开访问' : `上传到代理 OSS：${progress.fileName || ''}`,
-          currentFileIndex: progress.currentFileIndex || totalFiles,
-          totalFiles: progress.totalFiles || totalFiles,
-          currentFilePercent: Number(progress.currentFilePercent ?? progress.percent ?? 0),
-          overallPercent: Number(progress.percent || 0),
-          transferredBytes: Number(progress.transferredBytes || 0),
-          totalBytes: Number(progress.totalBytes || 0),
-          updatedAt: nowIso(),
-        },
-      }).catch(() => {}))
-    : `${PUBLIC_PREVIEW_BASE_URL.replace(/\/$/, '')}/${previewKey}/`
-  if (useOss) {
-    await fsp.rm(targetDir, { recursive: true, force: true }).catch(() => {})
-  }
-  const log = `${remoteBuild.log || localBuild.log || ''}[admin] 官方测试包已同步到供应商本地：${publicUrl}\n`
-  await updateBuild(localBuild.id, {
-    transferProgress: {
+    await onProgress({
       phase: 'staging',
-      status: 'completed',
-      currentFile: '',
+      status: 'uploading',
+      currentFile: '正在上传到代理存储桶',
       currentFileIndex: totalFiles,
       totalFiles,
       currentFilePercent: 100,
@@ -6386,9 +6361,30 @@ async function stageRemoteBuildArtifacts(localBuild, remoteBuild) {
       transferredBytes: 0,
       totalBytes: 0,
       updatedAt: nowIso(),
-    },
-  }).catch(() => {})
-  return { artifactDir: useOss ? '' : targetDir, publicUrl, files: copied, log }
+    }).catch(() => {})
+  }
+  const publicUrl = useOss
+    ? await uploadBuildDirToOss(ossConfig, targetDir, previewKey, copied, 'ai-staging', (progress) => onProgress({
+        phase: 'staging',
+        status: progress.status || 'uploading',
+        currentFile: progress.status === 'verifying' ? '正在校验代理 OSS 公开访问' : `上传到代理 OSS：${progress.fileName || ''}`,
+        currentFileIndex: progress.currentFileIndex || totalFiles,
+        totalFiles: progress.totalFiles || totalFiles,
+        currentFilePercent: Number(progress.currentFilePercent ?? progress.percent ?? 0),
+        overallPercent: Number(progress.percent || 0),
+        transferredBytes: Number(progress.transferredBytes || 0),
+        totalBytes: Number(progress.totalBytes || 0),
+        updatedAt: nowIso(),
+      }).catch(() => {}))
+    : `${PUBLIC_PREVIEW_BASE_URL.replace(/\/$/, '')}/${previewKey}/`
+  if (useOss) {
+    await fsp.rm(targetDir, { recursive: true, force: true }).catch(() => {})
+  }
+  const log = `${remoteBuild.log || localBuild.log || ''}[admin] 官方测试包已同步到供应商本地：${publicUrl}\n`
+  return {
+    artifactDir: useOss ? '' : targetDir, publicUrl, files: copied, log,
+    transferProgress: completedTransfer('staging', totalFiles),
+  }
 }
 
 function isPathInside(parent, child) {
@@ -6517,7 +6513,14 @@ async function diagnosticsInfo() {
   }
 }
 
-async function releaseBuild(build, user) {
+function completedTransfer(phase, totalFiles) {
+  return {
+    phase, status: 'completed', currentFile: '', currentFileIndex: totalFiles, totalFiles,
+    currentFilePercent: 100, overallPercent: 100, transferredBytes: 0, totalBytes: 0, updatedAt: nowIso(),
+  }
+}
+
+async function assertDesktopReleaseAllowed(build, user) {
   const project = await findProjectById(build.projectId)
   if (!project || !canAccessProject(user, project)) {
     throw new Error('构建任务不存在或无权发布')
@@ -6526,6 +6529,10 @@ async function releaseBuild(build, user) {
     throw new Error('只能发布自己名下项目的构建任务')
   }
   if (build.status !== 'succeeded') throw new Error('只有已完成的构建可以发布')
+}
+
+async function publishDesktopArtifacts(build, user, onProgress) {
+  await assertDesktopReleaseAllowed(build, user)
   if ((!build.artifactDir && !build.publicUrl) || !Array.isArray(build.files) || build.files.length === 0) {
     throw new Error('构建产物不存在，无法发布')
   }
@@ -6541,52 +6548,35 @@ async function releaseBuild(build, user) {
     .filter(isBuildReleaseArtifact)
   if (useOss && build.publicUrl && candidateFiles.length > 0) {
     try {
-      await updateBuild(build.id, {
-        transferProgress: {
-          phase: 'release',
-          status: 'copying',
-          currentFile: '正在通过对象存储复制正式包',
-          currentFileIndex: 0,
-          totalFiles: candidateFiles.length,
-          currentFilePercent: 0,
-          overallPercent: 0,
-          transferredBytes: 0,
-          totalBytes: 0,
-          updatedAt: nowIso(),
-        },
+      await onProgress({
+        phase: 'release',
+        status: 'copying',
+        currentFile: '正在通过对象存储复制正式包',
+        currentFileIndex: 0,
+        totalFiles: candidateFiles.length,
+        currentFilePercent: 0,
+        overallPercent: 0,
+        transferredBytes: 0,
+        totalBytes: 0,
+        updatedAt: nowIso(),
       }).catch(() => {})
-      const releaseUrl = await copyBuildObjectsWithinOss(ossConfig, build, candidateFiles, 'ai', (progress) => updateBuild(build.id, {
-        transferProgress: {
-          phase: 'release',
-          status: progress.status || 'copying',
+      const releaseUrl = await copyBuildObjectsWithinOss(ossConfig, build, candidateFiles, 'ai', (progress) => onProgress({
+        phase: 'release',
+        status: progress.status || 'copying',
         currentFile: progress.status === 'verifying' ? '正在校验正式包公开访问' : `对象存储复制：${progress.fileName || ''}`,
-          currentFileIndex: progress.currentFileIndex || 0,
-          totalFiles: progress.totalFiles || candidateFiles.length,
-          currentFilePercent: 100,
-          overallPercent: Number(progress.percent || 0),
-          transferredBytes: 0,
-          totalBytes: 0,
-          updatedAt: nowIso(),
-        },
+        currentFileIndex: progress.currentFileIndex || 0,
+        totalFiles: progress.totalFiles || candidateFiles.length,
+        currentFilePercent: 100,
+        overallPercent: Number(progress.percent || 0),
+        transferredBytes: 0,
+        totalBytes: 0,
+        updatedAt: nowIso(),
       }).catch(() => {}))
-      const next = await updateBuild(build.id, {
+      return {
         releaseUrl,
-        releasedAt: nowIso(),
-        transferProgress: {
-          phase: 'release',
-          status: 'completed',
-          currentFile: '',
-          currentFileIndex: candidateFiles.length,
-          totalFiles: candidateFiles.length,
-          currentFilePercent: 100,
-          overallPercent: 100,
-          transferredBytes: 0,
-          totalBytes: 0,
-          updatedAt: nowIso(),
-        },
-      })
-      await appendBuildLog(build.id, `[admin] Released by ${user.username} to ${releaseUrl} via object storage copy.\n`)
-      return { ...next, releaseUrl, releasedAt: next.releasedAt || nowIso() }
+        transferProgress: completedTransfer('release', candidateFiles.length),
+        log: `[admin] Released by ${user.username} to ${releaseUrl} via object storage copy.\n`,
+      }
     } catch (err) {
       await appendBuildLog(build.id, `[admin] Object storage release copy unavailable, fallback to local transfer: ${err instanceof Error ? err.message : String(err)}\n`).catch(() => {})
     }
@@ -6599,19 +6589,17 @@ async function releaseBuild(build, user) {
   await fsp.mkdir(targetDir, { recursive: true })
   const copied = []
   const totalFiles = candidateFiles.length || 1
-  const updateReleaseProgress = async (phase, index, progress) => updateBuild(build.id, {
-    transferProgress: {
-      phase: 'release',
-      status: phase,
-      currentFile: `${phase === 'uploading' ? '上传正式包到代理 OSS' : '准备正式包'}：${progress.fileName || ''}`,
-      currentFileIndex: index + 1,
-      totalFiles,
-      currentFilePercent: Number(progress.currentFilePercent ?? progress.percent ?? 0),
-      overallPercent: Math.max(0, Math.min(100, Math.floor(((index + Number(progress.percent || 0) / 100) / totalFiles) * 100))),
-      transferredBytes: Number(progress.transferredBytes || 0),
-      totalBytes: Number(progress.totalBytes || 0),
-      updatedAt: nowIso(),
-    },
+  const updateReleaseProgress = async (phase, index, progress) => onProgress({
+    phase: 'release',
+    status: phase,
+    currentFile: `${phase === 'uploading' ? '上传正式包到代理 OSS' : '准备正式包'}：${progress.fileName || ''}`,
+    currentFileIndex: index + 1,
+    totalFiles,
+    currentFilePercent: Number(progress.currentFilePercent ?? progress.percent ?? 0),
+    overallPercent: Math.max(0, Math.min(100, Math.floor(((index + Number(progress.percent || 0) / 100) / totalFiles) * 100))),
+    transferredBytes: Number(progress.transferredBytes || 0),
+    totalBytes: Number(progress.totalBytes || 0),
+    updatedAt: nowIso(),
   }).catch(() => {})
   for (const [index, name] of candidateFiles.entries()) {
     await copyOrDownloadBuildFile(build, name, targetDir)
@@ -6640,48 +6628,24 @@ async function releaseBuild(build, user) {
   }
 
   const releaseUrl = useOss
-    ? await uploadBuildDirToOss(ossConfig, targetDir, ossConfig.provider === 's3' ? build.projectId + '/' + build.id : build.projectId, copied, 'ai', (progress) => updateBuild(build.id, {
-        transferProgress: {
-          phase: 'release',
-          status: progress.status || 'uploading',
-          currentFile: progress.status === 'verifying' ? '正在校验正式包公开访问' : `上传正式包到代理 OSS：${progress.fileName || ''}`,
-          currentFileIndex: progress.currentFileIndex || totalFiles,
-          totalFiles: progress.totalFiles || totalFiles,
-          currentFilePercent: Number(progress.currentFilePercent ?? progress.percent ?? 0),
-          overallPercent: Number(progress.percent || 0),
-          transferredBytes: Number(progress.transferredBytes || 0),
-          totalBytes: Number(progress.totalBytes || 0),
-          updatedAt: nowIso(),
-        },
+    ? await uploadBuildDirToOss(ossConfig, targetDir, ossConfig.provider === 's3' ? build.projectId + '/' + build.id : build.projectId, copied, 'ai', (progress) => onProgress({
+        phase: 'release',
+        status: progress.status || 'uploading',
+        currentFile: progress.status === 'verifying' ? '正在校验正式包公开访问' : `上传正式包到代理 OSS：${progress.fileName || ''}`,
+        currentFileIndex: progress.currentFileIndex || totalFiles,
+        totalFiles: progress.totalFiles || totalFiles,
+        currentFilePercent: Number(progress.currentFilePercent ?? progress.percent ?? 0),
+        overallPercent: Number(progress.percent || 0),
+        transferredBytes: Number(progress.transferredBytes || 0),
+        totalBytes: Number(progress.totalBytes || 0),
+        updatedAt: nowIso(),
       }).catch(() => {}))
     : localRelease.releaseUrl
   if (!useOss) {
-    await updateBuild(build.id, {
-      transferProgress: {
-        phase: 'release',
-        status: 'verifying',
-        currentFile: '正在校验正式包公开访问',
-        currentFileIndex: totalFiles,
-        totalFiles,
-        currentFilePercent: 100,
-        overallPercent: 100,
-        transferredBytes: 0,
-        totalBytes: 0,
-        updatedAt: nowIso(),
-      },
-    }).catch(() => {})
-    await verifyPublicArtifactUrl(releaseUrl, '正式包公开访问', copied.find(name => /\.exe$/i.test(name)))
-  }
-  if (useOss) {
-    await fsp.rm(targetDir, { recursive: true, force: true }).catch(() => {})
-  }
-  const next = await updateBuild(build.id, {
-    releaseUrl,
-    releasedAt: nowIso(),
-    transferProgress: {
+    await onProgress({
       phase: 'release',
-      status: 'completed',
-      currentFile: '',
+      status: 'verifying',
+      currentFile: '正在校验正式包公开访问',
       currentFileIndex: totalFiles,
       totalFiles,
       currentFilePercent: 100,
@@ -6689,51 +6653,66 @@ async function releaseBuild(build, user) {
       transferredBytes: 0,
       totalBytes: 0,
       updatedAt: nowIso(),
-    },
-  })
-  await appendBuildLog(build.id, `[admin] Released by ${user.username} to ${releaseUrl}${mirroredRoots.length ? `; mirrored to ${mirroredRoots.join(', ')}` : ''}\n`)
-  return { ...next, releaseUrl, releasedAt: next.releasedAt || nowIso() }
+    }).catch(() => {})
+    await verifyPublicArtifactUrl(releaseUrl, '正式包公开访问', copied.find(name => /\.exe$/i.test(name)))
+  }
+  if (useOss) {
+    await fsp.rm(targetDir, { recursive: true, force: true }).catch(() => {})
+  }
+  return {
+    releaseUrl,
+    transferProgress: completedTransfer('release', totalFiles),
+    log: `[admin] Released by ${user.username} to ${releaseUrl}${mirroredRoots.length ? `; mirrored to ${mirroredRoots.join(', ')}` : ''}\n`,
+  }
 }
 
-async function startReleaseBuild(build, user) {
-  if (build.centerSupplierId) {
+async function releaseBuild(build, user, { background = false } = {}) {
+  if (background && build.centerSupplierId) {
     throw new Error('供应商代构建任务应由发起方后台推送给其用户')
   }
-  const project = await findProjectById(build.projectId)
-  if (!project || !canAccessProject(user, project)) {
-    throw new Error('构建任务不存在或无权发布')
-  }
-  if (!canOperateProject(user, project)) {
-    throw new Error('只能发布自己名下项目的构建任务')
-  }
-  if (build.status !== 'succeeded') throw new Error('只有已完成的构建可以发布')
-  if (build.releasedAt) return build
+  await assertDesktopReleaseAllowed(build, user)
+  if (background && build.releasedAt) return build
   if (build.releaseStatus === 'publishing') return build
 
+  const transfer = createBuildTransfer(db(), build.id)
   const started = await updateBuild(build.id, {
     releaseStatus: 'publishing',
     releaseError: '',
-  })
-  await appendBuildLog(build.id, `[admin] Publishing started by ${user.username}. Artifacts will be copied to the release channel in background.\n`)
+    appendLog: background ? `[admin] Publishing started by ${user.username}. Artifacts will be copied to the release channel in background.\n` : '',
+    transferProgress: { phase: 'release', status: 'starting', updatedAt: nowIso() },
+  }, { expectedStatus: 'succeeded', expectedUpdatedAt: build.updatedAt, startAttempt: transfer.attemptId })
+  if (!started) {
+    const latest = await findBuildById(build.id)
+    if (latest?.releaseStatus === 'publishing' || latest?.releasedAt) return latest
+    throw new Error('构建状态已变化，请刷新后重试')
+  }
 
-  setImmediate(async () => {
+  async function publish() {
+    const finish = { finishAttempt: transfer.attemptId }
     try {
-      const latest = await findBuildById(build.id)
-      const released = await releaseBuild(latest, user)
-      await updateBuild(released.id, {
+      const released = await publishDesktopArtifacts(started, user, transfer.report)
+      const completed = await updateBuild(build.id, {
+        releaseUrl: released.releaseUrl,
+        releasedAt: nowIso(),
+        transferProgress: released.transferProgress,
         releaseStatus: '',
         releaseError: '',
-      })
+        appendLog: released.log,
+      }, finish)
+      return completed ?? await findBuildById(build.id)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       await updateBuild(build.id, {
         releaseStatus: 'failed',
         releaseError: message,
-      }).catch(() => {})
-      await appendBuildLog(build.id, `[admin] Publishing failed: ${message}\n`).catch(() => {})
+        transferProgress: { phase: 'release', status: 'failed', updatedAt: nowIso() },
+        appendLog: `[admin] Publishing failed: ${message}\n`,
+      }, finish)
+      throw err
     }
-  })
-
+  }
+  if (!background) return publish()
+  setImmediate(() => publish().catch(error => console.warn('[ai-admin] Desktop release failed:', error.message)))
   return started
 }
 
@@ -7119,7 +7098,7 @@ registerBuildRoutes(app, {
   resetBuildForRetry,
   buildCenterApi,
   updateBuild,
-  startReleaseBuild,
+  startReleaseBuild: (build, user) => releaseBuild(build, user, { background: true }),
   startAndroidReleaseBuild,
   createCenterBuild,
   normalizeBuild,

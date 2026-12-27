@@ -5,6 +5,33 @@ import path from 'node:path'
 import test from 'node:test'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { downloadBuildArtifact } from './build-artifact-transfer.mjs'
+import { createBuildTransfer } from '../repositories/build-transfer-progress.mjs'
+
+test('progress bursts only update the narrow attempt row, keeping file and phase changes', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const writes = []
+  const transfer = createBuildTransfer({
+    async query(sql, params) {
+      assert.match(sql, /^UPDATE ai_build_transfer_progress SET/)
+      assert.doesNotMatch(sql, /\bai_builds\b|brand_json|SELECT/i)
+      const [json, seq, id, attempt, expected] = params
+      assert.equal(id, 'task')
+      assert.equal(attempt, transfer.attemptId)
+      assert.equal(seq, expected)
+      assert.equal(seq, writes.length + 1)
+      writes.push(JSON.parse(json))
+    },
+  }, 'task')
+  const report = (percent, file = 'setup.exe', status = 'transferring') =>
+    transfer.report({ phase: 'staging', status, currentFile: file, currentFilePercent: percent })
+  for (let i = 0; i < 90; i++) await report(i)
+  t.mock.timers.tick(1000)
+  await report(90)
+  await report(100)
+  await report(0, 'latest.yml')
+  await report(1, 'latest.yml', 'uploading')
+  assert.deepEqual(writes.map(p => p.currentFilePercent), [0, 90, 100, 0, 1])
+})
 
 test('resumes a partial artifact after an idle timeout', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'admin-artifact-resume-'))

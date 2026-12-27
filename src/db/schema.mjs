@@ -603,6 +603,15 @@ export async function initDatabase(options = {}) {
   await ensureColumn('ai_builds', 'released_at', 'DATETIME(3) NULL AFTER finished_at')
   await ensureColumn('ai_builds', 'brand_json', 'JSON NULL AFTER files')
   await ensureColumn('ai_builds', 'transfer_progress', 'JSON NULL AFTER files')
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ai_build_transfer_progress (
+      build_id VARCHAR(64) NOT NULL PRIMARY KEY,
+      attempt_id CHAR(36) NOT NULL,
+      report_seq BIGINT UNSIGNED NOT NULL DEFAULT 0,
+      progress_json JSON NULL,
+      FOREIGN KEY (build_id) REFERENCES ai_builds(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `)
   await ensureColumn('ai_builds', 'remote_build_id', 'VARCHAR(64) NULL AFTER brand_json')
   await ensureColumn('ai_builds', 'center_supplier_id', 'VARCHAR(80) NULL AFTER remote_build_id')
   await ensureColumn('ai_builds', 'center_local_build_id', 'VARCHAR(64) NULL AFTER center_supplier_id')

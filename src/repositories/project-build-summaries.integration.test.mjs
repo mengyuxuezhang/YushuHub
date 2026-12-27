@@ -6,6 +6,7 @@ import { initDatabase } from '../db/schema.mjs'
 import { buildLogUpdate } from '../services/build-log-cursor.mjs'
 import { buildStatusColumns } from '../services/build-status-view.mjs'
 import { readBuildList } from './build-list.mjs'
+import { createBuildTransfer, liveTransferColumn, persistTransferTransition } from './build-transfer-progress.mjs'
 import { readBuildLog } from './build-logs.mjs'
 import { readProjectBuildSummaries } from './project-build-summaries.mjs'
 
@@ -187,6 +188,59 @@ test('paginates a large build history and reads current project summaries with a
     // Changing an artifact list must update the indexed group without a separate backfill.
     await database.query('UPDATE ai_builds SET files = ? WHERE id = ?', [JSON.stringify(artifactFiles), 'legacy-mismatch'])
     assert.deepEqual((await readProjectBuildSummaries(database, scoped)).map(row => row.id).sort(), ['legacy-mismatch', 'main-android', 'main-desktop-b'])
+
+    await t.test('large brand stays off the progress write path across cancellation, retries and release', async () => {
+      const id = 'main-android'
+      const read = async () => {
+        const [[row]] = await database.query(
+          `SELECT *, ${liveTransferColumn()} FROM ai_builds WHERE id = ?`, [id])
+        return row
+      }
+      const change = (status, progress, options = {}) => persistTransferTransition(pool, id,
+        'UPDATE ai_builds SET status = ?, transfer_progress = ? WHERE id = ?',
+        [status, JSON.stringify(progress), id], options)
+      await database.query("UPDATE ai_builds SET brand_json = JSON_OBJECT('logo', REPEAT('x', 3000000)) WHERE id = ?", [id])
+      const first = createBuildTransfer(pool, id)
+      const starting = { phase: 'staging', status: 'starting' }
+      await change('running', starting, { startAttempt: first.attemptId })
+      const before = await read()
+      const live = { phase: 'staging', status: 'transferring', currentFile: 'file.apk', currentFilePercent: 42 }
+      await first.report(live)
+      const after = await read()
+      assert.deepEqual(after.updated_at, before.updated_at)
+      assert.deepEqual(after.transfer_progress, starting)
+      assert.deepEqual(after.live_transfer_progress, live)
+      assert.equal(after.brand_json.logo.length, 3000000)
+      const summaries = await readProjectBuildSummaries(database, scoped)
+      assert.deepEqual(summaries.find(row => row.id === id).live_transfer_progress, live)
+      const page = await readBuildList(database, scoped, { page: 1, view: 'summary' })
+      assert.deepEqual(page.items.find(row => row.id === id).live_transfer_progress, live)
+
+      await change('failed', { status: 'cancelled' })
+      await first.report({ status: 'file-complete' })
+      assert.equal((await read()).live_transfer_progress, null)
+      const retry = createBuildTransfer(pool, id)
+      await change('running', starting, { startAttempt: retry.attemptId })
+      await retry.report(live)
+      await first.report({ status: 'uploading' })
+      assert.equal(await change('failed', { status: 'failed' }, { finishAttempt: first.attemptId }), false)
+      assert.deepEqual((await read()).live_transfer_progress, live)
+      assert.equal(await change('succeeded', { status: 'completed' }, { finishAttempt: retry.attemptId }), true)
+      await retry.report({ status: 'verifying' })
+      const done = await read()
+      assert.equal(done.live_transfer_progress, null)
+      assert.deepEqual(done.transfer_progress, { status: 'completed' })
+
+      const release = createBuildTransfer(pool, id)
+      await persistTransferTransition(pool, id, "UPDATE ai_builds SET release_status = 'publishing' WHERE id = ?",
+        [id], { startAttempt: release.attemptId })
+      const uploading = { phase: 'release', status: 'uploading' }
+      await release.report(uploading)
+      assert.deepEqual((await read()).live_transfer_progress, uploading)
+      await database.query('DELETE FROM ai_builds WHERE id = ?', [id])
+      const [remaining] = await database.query('SELECT build_id FROM ai_build_transfer_progress WHERE build_id = ?', [id])
+      assert.deepEqual(remaining, [])
+    })
   } finally {
     database?.release()
     await pool?.end()

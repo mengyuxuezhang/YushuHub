@@ -20,6 +20,7 @@ import { PUBLIC_ADMIN_BASE_URL, PUBLIC_UPDATE_BASE_URL, PUBLIC_PREVIEW_BASE_URL 
 import { resolvePublicUrlsForRequest } from '../utils/public-url.mjs'
 import { annotateWorkerSourceStatus, isManagedWorkerId, resolveWorkerHeartbeatBuildId } from '../services/worker-scheduling.mjs'
 import { buildStatusColumns, compactBuildStatus } from '../services/build-status-view.mjs'
+import { liveTransferColumn } from '../repositories/build-transfer-progress.mjs'
 import { privateUploadField, validateUploadGrant } from '../services/direct-build-artifacts.mjs'
 import { appendWorkerLog, failUnacknowledgedWorkerBuild } from '../repositories/worker-build-queue.mjs'
 
@@ -213,8 +214,8 @@ export function registerBuildRoutes(app, deps) {
         log: `${current.log || ''}[admin] ${reason}\n`,
         transferProgress: current.transferProgress ? { ...current.transferProgress, status: 'cancelled', updatedAt: nowIso() } : null,
         finishedAt: nowIso(),
-      })
-      res.json({ success: true, data: build })
+      }, { expectedStatus: ['queued', 'running'] })
+      res.json({ success: true, data: build ?? await findBuildById(current.id) })
     } catch (err) {
       next(err)
     }
@@ -277,8 +278,9 @@ export function registerBuildRoutes(app, deps) {
         res.json({ success: true, data: [] })
         return
       }
+      const columns = lightweight ? buildStatusColumns() : `*, ${liveTransferColumn()}`
       const [rows] = await db().query(
-        `SELECT ${lightweight ? buildStatusColumns() : '*'} FROM ai_builds WHERE center_supplier_id = ? AND (${[
+        `SELECT ${columns} FROM ai_builds WHERE center_supplier_id = ? AND (${[
           ids.length ? `id IN (${ids.map(() => '?').join(',')})` : '',
           localIds.length ? `center_local_build_id IN (${localIds.map(() => '?').join(',')})` : '',
         ].filter(Boolean).join(' OR ')}) ORDER BY created_at DESC`,
