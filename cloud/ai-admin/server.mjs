@@ -3082,8 +3082,8 @@ async function appendCreditLedger(conn, userId, input = {}) {
     `INSERT INTO ai_credit_ledger (
       id, user_id, change_type, points_delta, balance_after, cost_usd, upstream_log_id, upstream_quota,
       provider_id, provider_name, provider_key_id, provider_key_preview, pricing_rule_id, billing_type, deduct_status,
-      model_name, prompt_tokens, completion_tokens, total_tokens, note, request_id, raw_usage_json, client_source, organization_id, cost_department_id, vendor_cost, call_kind, cost_used_at, sale_cny
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), ?)`,
+      model_name, prompt_tokens, completion_tokens, total_tokens, note, request_id, raw_usage_json, client_source, organization_id, cost_department_id, vendor_cost, call_kind, cost_used_at, sale_cny, client_request_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), ?, ?)`,
     [
       crypto.randomUUID(),
       userId,
@@ -3108,7 +3108,7 @@ async function appendCreditLedger(conn, userId, input = {}) {
       String(input.requestId || '').slice(0, 80),
       input.rawUsage ? JSON.stringify(input.rawUsage) : null,
       normalizeLedgerSource(input.clientSource), input.organizationId || '', input.departmentId || null,
-      input.vendorCost ? JSON.stringify(input.vendorCost) : null, input.callKind || null, input.costStartedAt ? input.costStartedAt/1000 : null, input.saleCny ?? null,
+      input.vendorCost ? JSON.stringify(input.vendorCost) : null, input.callKind || null, input.costStartedAt ? input.costStartedAt/1000 : null, input.saleCny ?? null, input.clientRequestId ?? null,
     ],
   )
   return balanceAfter
@@ -3709,6 +3709,7 @@ async function recordModelKeyUsageFailure(userId, context, requestId, errorMessa
       note: String(errorMessage || '模型上游请求失败').slice(0, 255),
       requestId,
       clientSource,
+      clientRequestId: context.clientRequestId, organizationId: context.organizationId,
     })
     await conn.commit()
   } catch (err) {
@@ -3747,6 +3748,7 @@ async function deductCreditsForLocalUsage(userId, context, usage, requestId = ''
       note: options.note || (deductStatus === 'missing_usage' ? '模型调用成功，但上游未返回 usage，未扣费' : '模型调用扣费'),
       requestId,
       clientSource: options.clientSource,
+      clientRequestId: context.clientRequestId,
       rawUsage: usage || {},
       costStartedAt: context.costStartedAt, departmentId: context.departmentId, organizationId: context.organizationId,
       callKind: context.model.modelType === 'image' ? 'image' : context.model.modelType === 'search' ? 'search' : 'text',

@@ -48,3 +48,11 @@
 中继使用单进程。持久绑定保存在 `data/desktop-pairs.json`，临时绑定最长八小时，进程重启后临时绑定需要重新配对。配对码五分钟有效。待分发请求超过十二秒即失效，收到过的请求 ID 在配对期间拒绝重新分发。多进程部署前需要共享队列和开关状态。
 
 中继只处理配对码摘要、设备和请求标识、连接状态以及加密后的数据。不要在 HTTP 代理记录授权头、设备密钥或请求体。
+
+### 客户端结算查询
+
+登录客户端通过 `POST /api/client/credits/settlements` 只读查询本人的结算明细。正文包含 `kind` 和 `requestIds`。模型请求使用 `model` 和 1 到 128 个客户端 UUID，语音合成使用 `voice` 和 1 个原始幂等 UUID。返回 `data.items` 数组，每条包含请求编号、交易编号、结算状态和实际积分，模型有用量时另含输入、输出与总 Token。未返回的编号可能仍在结算或没有可访问记录，不可推断为免费。该接口不能重放请求。
+
+聊天代理保留原来的上游 `request_id`。启动迁移在积分账本增加可空 `client_request_id` 和按用户查询的索引，记录有效的客户端 `X-Request-Id`。历史流水不回填。该编号用于关联，不作为授权或去重扣款的依据。语音复用现有任务数据，无需新表。
+
+执行 `npm run test:shared` 和 `node --test src/routes/client-stream.integration.test.mjs`。隔离测试可设置 `TEST_SETTLEMENT_MYSQL_URL`，在临时库验证旧表升级、归属和六位小数精度。不要连接生产数据库。

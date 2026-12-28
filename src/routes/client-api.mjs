@@ -1,3 +1,4 @@
+import { clientRequestId, readSettlements, settlementQuery } from '../repositories/client-settlements.mjs'
 import { requestLedgerSource } from '../services/credit-ledger-source.mjs'
 import { desktopProofHeaders } from '../services/authorization/desktop-proof.mjs'
 import { randomUUID } from 'node:crypto'
@@ -243,6 +244,16 @@ export function registerClientApiRoutes(app, deps) {
     }
   })
 
+  app.post('/api/client/credits/settlements', requireClientAuth, async (req, res) => {
+    const query = settlementQuery(req.body)
+    if (!query) return res.status(400).json({ success: false, error: '结算查询参数无效' })
+    try {
+      res.json({ success: true, data: await readSettlements(db(), req.clientUser, query) })
+    } catch {
+      res.status(503).json({ success: false, error: '结算查询暂不可用' })
+    }
+  })
+
   app.get('/api/client/credits/ledger', requireClientAuth, async (req, res) => {
     try {
       if (req.query.page === undefined && req.query.pageSize === undefined) {
@@ -293,7 +304,7 @@ export function registerClientApiRoutes(app, deps) {
       let upstreamBody = { ...(req.body || {}) }
       const resolvedContext = await resolveModelProxyContext(upstreamBody.model, req.clientUser.id, 'text', { endUser: user })
       await assertClientModelRequestAllowed(user, resolvedContext.pricingRule)
-      context = resolvedContext
+      context = { ...resolvedContext, clientRequestId: clientRequestId(req.headers['x-request-id']) }
       releaseProvider = modelCapacity.acquireProvider(context.provider.id)
       if (context.model.modelType !== 'text') {
         res.status(400).json({ error: { message: '当前模型分类暂不支持聊天调用，请选择文本模型' } })
@@ -450,12 +461,14 @@ export function registerClientApiRoutes(app, deps) {
       const downstreamAborted = isDownstreamAbortReason(abortReason) || err?.code === 'MODEL_DOWNSTREAM_STALLED'
       if (err?.code === 'MODEL_DOWNSTREAM_STALLED') res.destroy()
       if (upstreamAttempted && context?.key?.id && !downstreamAborted) await recordModelKeyFailure(context.key.id, err)
-      if (upstreamAttempted && context?.key?.id && !downstreamAborted) {
+      // A cancelled stream has no debit. Close its correlation without penalising
+      // the provider, so earlier successful calls in the same turn can settle.
+      if (upstreamAttempted && context?.key?.id && (!downstreamAborted || context.clientRequestId)) {
         await recordModelKeyUsageFailure(
           req.clientUser.id,
           context,
           proxyRequestId,
-          `代理请求失败：${err instanceof Error ? err.message : String(err)}`,
+          downstreamAborted ? '客户端中止请求' : `代理请求失败：${err instanceof Error ? err.message : String(err)}`,
           clientSource,
         ).catch((recordErr) => writeAppLog('credits', `记录代理失败调用明细失败：${recordErr instanceof Error ? recordErr.message : String(recordErr)}`))
       }

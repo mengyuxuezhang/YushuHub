@@ -27,7 +27,8 @@ async function fixture(t, finishProvider) {
     resolveModelProxyContext:async()=>({provider:{id:'local',name:'Synthetic',baseUrl:providerUrl},model:{modelId:'text',modelType:'text'},key:{id:'key',apiKey:'synthetic'},pricingRule:{}}),
     assertClientModelRequestAllowed:async()=>{},deductCreditsForLocalUsage:async(_user,_context,usage,requestId,options)=>{
       counts.deduct++
-      settlements.push({usage,requestId,deductStatus:options.deductStatus})
+      settlements.push({usage,requestId,deductStatus:options.deductStatus,
+        ...(_context.clientRequestId && { clientRequestId: _context.clientRequestId })})
     },
     recordModelKeySuccess:async()=>{counts.success++},recordModelKeyFailure:async()=>{counts.failure++},
     recordModelKeyUsageFailure:async()=>{counts.failedUsage++},
@@ -63,6 +64,17 @@ test('a client that stops reading at DONE still settles reported usage before up
   assert.equal(counts.failure,0)
   assert.equal(counts.failedUsage,0)
   assert.deepEqual(settlements,[{usage,requestId:'synthetic',deductStatus:undefined}])
+})
+
+test('stream settlement keeps independent desktop and provider request IDs', async t => {
+  const clientRequestId = '309bb75c-67c3-471c-9004-1aa56302dfea'
+  const {request, settlements} = await fixture(t, (res, headers) => {
+    assert.equal(headers['x-request-id'], undefined)
+    res.write(usageEvent + 'data: [DONE]\n\n')
+  })
+  await (await request(AbortSignal.timeout(2500), {'x-request-id':clientRequestId})).text()
+  for(let i=0;i<60&&!settlements.length;i++)await sleep(10)
+  assert.deepEqual(settlements,[{usage,requestId:'synthetic',clientRequestId,deductStatus:undefined}])
 })
 
 test('a terminal stream without usage records the existing missing-usage outcome',async(t)=>{
@@ -109,6 +121,19 @@ test('real HTTP disconnect cancels provider stream without deducting or penalizi
   for(let i=0;i<60&&counts.active;i++)await sleep(10)
   assert.equal(counts.active,0);assert.equal(counts.failure,0);assert.equal(counts.deduct,0);assert.equal(counts.failedUsage,0)
 })
+test('a correlated cancellation closes the request with no debit or provider penalty', async t => {
+  const {request,counts}=await fixture(t), controller=new AbortController()
+  const response=await request(controller.signal, {'x-request-id':'309bb75c-67c3-471c-9004-1aa56302dfea'})
+  const reader=response.body.getReader()
+  await reader.read()
+  controller.abort()
+  await reader.cancel().catch(()=>{})
+  for(let i=0;i<60&&!counts.failedUsage;i++)await sleep(10)
+  assert.equal(counts.failure,0)
+  assert.equal(counts.deduct,0)
+  assert.equal(counts.failedUsage,1)
+})
+
 test('real provider idle stream terminates without a success charge',async(t)=>{
   const previous=process.env.AI_MODEL_STREAM_IDLE_TIMEOUT_MS
   process.env.AI_MODEL_STREAM_IDLE_TIMEOUT_MS='80'

@@ -2107,6 +2107,8 @@ export async function initDatabase(options = {}) {
   await ensureColumn('ai_credit_ledger', 'enterprise_member_id', 'VARCHAR(64) NOT NULL DEFAULT "" AFTER enterprise_id')
   await ensureColumn('ai_credit_ledger', 'enterprise_department_id', 'VARCHAR(64) NOT NULL DEFAULT "" AFTER enterprise_member_id')
   await ensureColumn('ai_credit_ledger', 'enterprise_expert_id', 'VARCHAR(64) NOT NULL DEFAULT "" AFTER enterprise_department_id')
+  await ensureColumn('ai_credit_ledger', 'client_request_id', 'CHAR(36) NULL')
+  await ensureIndex('ai_credit_ledger', 'idx_ledger_client_request', 'ADD INDEX idx_ledger_client_request (user_id, client_request_id)')
   await ensureIndex('ai_credit_ledger', 'idx_ledger_usage_request', 'ADD INDEX idx_ledger_usage_request (user_id, request_id, id)')
   await ensureIndex('ai_credit_ledger', 'idx_ledger_usage_date', 'ADD INDEX idx_ledger_usage_date (user_id, change_type, created_at)')
   await ensureIndex('ai_credit_ledger', 'idx_ledger_usage_period', 'ADD INDEX idx_ledger_usage_period (change_type, created_at)')
