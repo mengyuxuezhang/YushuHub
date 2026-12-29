@@ -341,6 +341,154 @@ test('supplier project reservation route forwards the authenticated supplier and
   assert.equal(res.body.data.usedProjects, 4)
 })
 
+function finishFixture({ status = 'queued', linked = true, remoteStatus = status } = {}) {
+  const events = []
+  let local = { id: 'local-job', projectId: 'brand_01', status, remoteBuildId: linked ? 'remote-job' : '',
+    brand: { sourceProjectId: 'brand_01', sourceBuildId: 'local-job' } }
+  let remote = { id: 'remote-job', centerLocalBuildId: local.id, centerSupplierId: 'site-a',
+    status: remoteStatus, brand: local.brand, log: 'worker output', transferProgress: { status: 'uploading' } }
+  const center = postHandler('/api/center/builds/:id/finish', {
+    findBuildById: async id => id === remote.id ? remote : null,
+    updateBuild: async (id, patch, guard) => {
+      assert.equal(id, remote.id)
+      assert.deepEqual(guard.expectedStatus, ['queued', 'running'])
+      assert.match(patch.appendLog, /停止测试/)
+      assert.equal(patch.transferProgress.status, 'cancelled')
+      assert.ok(patch.finishedAt)
+      events.push('remote')
+      return remote = { ...remote, ...patch }
+    },
+  })
+  const send = async (supplier = 'site-a', body = { localBuildId: local.id, reason: '停止测试' }) => {
+    const response = responseRecorder()
+    await center({ params: { id: remote.id }, centerSupplier: { id: supplier }, body }, response, err => { throw err })
+    return response
+  }
+  const request = async (route, body) => {
+    if (route.endsWith('/status')) return [remote]
+    assert.equal(route, '/api/center/builds/remote-job/finish')
+    const res = await send('site-a', body)
+    assert.equal(res.statusCode, 200)
+    assert.deepEqual(Object.keys(res.body.data).sort(), ['centerLocalBuildId', 'id', 'status'])
+    return res.body.data
+  }
+  const finish = async (api = request, user = 'owner') => {
+    const handler = postHandler('/api/builds/:id/finish', {
+      findBuildById: async () => local,
+      findProjectById: async () => ({ id: local.projectId, ownerUserId: 'owner' }),
+      getBuildCenterConfig: async () => ({ enabled: true }),
+      buildCenterApi: api,
+      updateBuild: async (id, patch, guard) => {
+        assert.equal(id, local.id)
+        assert.deepEqual(guard.expectedStatus, ['queued', 'running'])
+        events.push('local')
+        return local = { ...local, ...patch }
+      },
+    })
+    const res = responseRecorder()
+    await handler({ params: { id: local.id }, body: { reason: '停止测试', remoteBuildId: 'forged' },
+      user: { id: user, role: 'admin' } }, res, err => { throw err })
+    return res
+  }
+  return { send, finish, request, events, local }
+}
+
+test('supplier finish confirms the exact remote job before ending the local row, including a lost submission response', async () => {
+  for (const status of ['queued', 'running']) for (const linked of [true, false]) {
+    const fixture = finishFixture({ status, linked })
+    const res = await fixture.finish()
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.body.data.remoteBuildId, 'remote-job')
+    assert.equal(res.body.data.status, 'failed')
+    assert.equal((await fixture.send()).body.data.status, 'failed')
+    assert.deepEqual(fixture.events, ['remote', 'local'])
+  }
+})
+
+test('finish cannot cross supplier, local task or project-owner boundaries', async () => {
+  const fixture = finishFixture()
+  assert.equal((await fixture.send('site-b', { supplierId: 'site-a', localBuildId: 'local-job' })).statusCode, 404)
+  assert.equal((await fixture.send('site-a', { localBuildId: 'another' })).statusCode, 404)
+  assert.equal((await fixture.send('site-a', {})).statusCode, 404)
+  assert.equal((await fixture.finish(undefined, 'other')).statusCode, 404)
+  assert.deepEqual(fixture.events, [])
+})
+
+test('lost finish response is recoverable, but an offline or mismatched center cannot yield false local success', async () => {
+  const fixture = finishFixture()
+  const res = await fixture.finish(async (path, body) => {
+    const reply = await fixture.request(path, body)
+    if (path.endsWith('/finish')) throw new Error('timeout')
+    return reply
+  })
+  assert.equal(res.body.data.status, 'failed')
+  assert.deepEqual(fixture.events, ['remote', 'local'])
+  for (const api of [
+    async () => { throw new Error('offline') },
+    async () => ({ id: 'remote-job', centerLocalBuildId: 'other', status: 'failed' }),
+    async () => ({ id: 'remote-job', centerLocalBuildId: 'local-job', status: 'running' }),
+  ]) {
+    const blocked = finishFixture()
+    await assert.rejects(blocked.finish(api), { statusCode: 502 })
+    assert.deepEqual(blocked.events, [])
+  }
+})
+
+test('finish preserves completed center results and only stops an ongoing local transfer', async () => {
+  const fixture = finishFixture({ remoteStatus: 'succeeded', status: 'running' })
+  await assert.rejects(fixture.finish(), { statusCode: 409 })
+  assert.deepEqual(fixture.events, [])
+  fixture.local.transferProgress = { phase: 'staging', status: 'downloading' }
+  const res = await fixture.finish()
+  assert.equal(res.body.data.transferProgress.status, 'cancelled')
+  assert.deepEqual(fixture.events, ['local'])
+})
+
+test('a non-delegated build ends locally and late or concurrent worker results cannot overwrite cancellation', async () => {
+  const fixture = finishFixture({ linked: false })
+  delete fixture.local.brand
+  assert.equal((await fixture.finish()).body.data.status, 'failed')
+  assert.deepEqual(fixture.events, ['local'])
+  for (const status of ['failed', 'running']) {
+    const handler = postHandler('/api/worker/builds/:id/complete', {
+      findBuildById: async () => ({ id: 'job', claimedBy: 'worker-1', status }),
+      updateBuild: async (_id, _patch, guard) => {
+        assert.equal(status, 'running')
+        assert.deepEqual(guard, { expectedStatus: 'running', expectedClaimedBy: 'worker-1' })
+        return null
+      },
+      touchWorker: () => assert.fail('must not clear a newer assignment'),
+    })
+    const res = responseRecorder()
+    await handler({ params: { id: 'job' }, body: { workerId: 'worker-1', status: 'succeeded' } }, res)
+    if (status === 'failed') assert.equal(res.body.data.status, 'failed')
+    else assert.equal(res.statusCode, 409)
+  }
+})
+
+test('obsolete Android versions and revisions cannot be returned as active or requeued', async () => {
+  const source = { android: { version: '1.2.3', commit: 'a'.repeat(40) } }
+  for (const version of ['1.2.2', '1.2.3']) {
+    const current = { id: 'job', projectId: 'demo', target: 'android', version, sourceRevision: 'b'.repeat(40) }
+    for (const path of ['/api/builds', '/api/builds/:id/retry', '/api/center/builds/:id/retry']) {
+      const handler = postHandler(path, {
+        findBuildById: async () => ({ ...current, status: 'failed', centerSupplierId: path.includes('/center/') ? 'site-a' : '' }),
+        findProjectById: async () => ({ id: 'demo', ownerUserId: 'owner' }),
+        findActiveBuildForProject: async () => ({ ...current, status: 'queued' }),
+        getBuildCenterConfig: async () => ({ enabled: false }),
+        getSourceVersionInfo: async () => source,
+        getVisibleSourceVersionInfo: async () => source,
+        resetBuildForRetry: () => assert.fail('cannot retry obsolete source'),
+      })
+      const res = responseRecorder()
+      await handler({ params: { id: 'job' }, centerSupplier: { id: 'site-a' }, user: { role: 'admin', id: 'owner' },
+        body: { projectId: 'demo', target: 'android' } }, res, err => { throw err })
+      assert.equal(res.statusCode, 409)
+      assert.match(res.body.error, /新建/)
+    }
+  }
+})
+
 test('supplier retry refreshes the center brand before requeuing an existing remote build', async () => {
   let centerPayload = null
   const current = { id: 'local-build', projectId: 'demo', status: 'failed', remoteBuildId: 'remote-build', centerSupplierId: '', error: 'old failure', log: 'old log' }

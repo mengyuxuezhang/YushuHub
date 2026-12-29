@@ -8,6 +8,17 @@ export function parseBuildTarget(value) {
   throw Object.assign(new Error('不支持的构建平台'), { statusCode: 400 })
 }
 
+// Retry preserves the original version and commit. A completed remote build can
+// still be downloaded, but obsolete sources must not be put back in the queue.
+export async function pinnedBuildIsObsolete(build, readSource) {
+  if (!build.version || !['android', 'desktop'].includes(build.target)) return false
+  const manifest = await readSource()
+  const source = build.target === 'android' ? manifest?.android : manifest
+  if (!source?.version || source.stale) return false
+  return source.version !== build.version ||
+    (build.target === 'android' && Boolean(source.commit) && source.commit !== build.sourceRevision)
+}
+
 export function normalizeAndroidSourceVersion(manifest, fallbackHistory = []) {
   const current = {
     version: String(manifest?.version || '').trim(),

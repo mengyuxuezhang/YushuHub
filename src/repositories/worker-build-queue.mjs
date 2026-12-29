@@ -17,6 +17,9 @@ export async function appendWorkerLog(database, id, workerId, chunk) {
 }
 
 // A legacy combined build may write artifacts for both platforms.
+// A queued job pinned to another source cannot be claimed by this worker.
+// Preserve FIFO within a source, exclusivity for legacy combined builds and
+// all running locks. Selection and the transactional claim use the same rule.
 const hasEarlierConflictingBuild = `EXISTS (
   SELECT 1 FROM ai_builds prior
   WHERE prior.project_id = pending.project_id AND prior.remote_build_id IS NULL
@@ -24,6 +27,10 @@ const hasEarlierConflictingBuild = `EXISTS (
       OR prior.build_target NOT IN ('desktop', 'android')
       OR pending.build_target NOT IN ('desktop', 'android'))
     AND (prior.status = 'running' OR (prior.status = 'queued' AND
+      (prior.build_target NOT IN ('desktop', 'android')
+       OR pending.build_target NOT IN ('desktop', 'android')
+       OR (prior.version = pending.version AND
+           (pending.build_target <> 'android' OR prior.source_revision = pending.source_revision))) AND
       (prior.created_at < pending.created_at OR (prior.created_at = pending.created_at AND prior.id < pending.id))))
 )`
 

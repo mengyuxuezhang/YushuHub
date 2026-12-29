@@ -1,5 +1,6 @@
 import { androidBuildArtifacts, isAndroidBuildArtifact } from '../services/android-build-artifacts.mjs'
-import { parseBuildTarget } from '../services/build-target.mjs'
+import { parseBuildTarget, pinnedBuildIsObsolete } from '../services/build-target.mjs'
+import { finishActiveBuild, finishOriginBuild, finishReason } from '../services/build-finish.mjs'
 import {
   requireAuth,
   requirePermission,
@@ -55,6 +56,7 @@ export function registerBuildRoutes(app, deps) {
     claimNextBuild,
     projectToBrand,
     getSourceVersionInfo,
+    getVisibleSourceVersionInfo = getSourceVersionInfo,
     touchWorker,
     appendBuildLog,
     officialResources,
@@ -76,6 +78,9 @@ export function registerBuildRoutes(app, deps) {
       const target = parseBuildTarget(req.body?.target)
       const activeBuild = await findActiveBuildForProject(project.id, req.user, target)
       if (activeBuild) {
+        if (activeBuild.status === 'queued' && await pinnedBuildIsObsolete(activeBuild, getVisibleSourceVersionInfo)) {
+          return res.status(409).json({ success: false, error: '该项目仍有旧版任务排队，请先在构建发布中结束旧任务，再新建构建' })
+        }
         res.json({ success: true, data: { ...activeBuild, alreadyActive: true } })
         return
       }
@@ -166,6 +171,12 @@ export function registerBuildRoutes(app, deps) {
         res.json({ success: true, data: build ?? await findBuildById(current.id) })
         return
       }
+      if (current.remoteBuildId) {
+        return res.status(409).json({ success: false, error: '请先恢复官方构建中心连接，再重试此任务' })
+      }
+      if (await pinnedBuildIsObsolete(current, getVisibleSourceVersionInfo)) {
+        return res.status(409).json({ success: false, error: '源码版本已变化，请新建构建任务，不要重试旧版本' })
+      }
       let build = await resetBuildForRetry(req.params.id, {}, { expectedStatus: 'failed' })
       if (!build) {
         res.json({ success: true, data: await findBuildById(current.id) })
@@ -207,15 +218,11 @@ export function registerBuildRoutes(app, deps) {
         res.status(400).json({ success: false, error: '只有排队中或构建中的任务可以手动结束' })
         return
       }
-      const reason = String(req.body?.reason || '').trim() || '管理员手动结束构建任务'
-      const build = await updateBuild(req.params.id, {
-        status: 'failed',
-        error: reason,
-        log: `${current.log || ''}[admin] ${reason}\n`,
-        transferProgress: current.transferProgress ? { ...current.transferProgress, status: 'cancelled', updatedAt: nowIso() } : null,
-        finishedAt: nowIso(),
-      }, { expectedStatus: ['queued', 'running'] })
-      res.json({ success: true, data: build ?? await findBuildById(current.id) })
+      const build = await finishOriginBuild(current, finishReason(req.body?.reason), deps)
+      if (build?.status !== 'failed') {
+        return res.status(409).json({ success: false, error: '构建任务状态已变化，请刷新后确认' })
+      }
+      res.json({ success: true, data: build })
     } catch (err) {
       next(err)
     }
@@ -298,6 +305,23 @@ export function registerBuildRoutes(app, deps) {
     }
   })
 
+  app.post('/api/center/builds/:id/finish', requireCenterAuth, async (req, res, next) => {
+    try {
+      const current = await findBuildById(req.params.id)
+      if (!current?.centerSupplierId || current.centerSupplierId !== req.centerSupplier?.id ||
+          !current.centerLocalBuildId || current.centerLocalBuildId !== req.body?.localBuildId) {
+        return res.status(404).json({ success: false, error: '构建任务不存在或无权结束' })
+      }
+      const build = await finishActiveBuild(current, finishReason(req.body?.reason), deps)
+      if (!build || !['failed', 'succeeded'].includes(build.status)) {
+        return res.status(409).json({ success: false, error: '构建任务状态已变化，请刷新后确认' })
+      }
+      res.json({ success: true, data: { id: build.id, centerLocalBuildId: build.centerLocalBuildId, status: build.status } })
+    } catch (err) {
+      next(err)
+    }
+  })
+
   app.post('/api/center/builds/:id/retry', requireCenterAuth, async (req, res) => {
     try {
       const supplierId = safeCenterId(req.centerSupplier?.id || req.body?.supplierId || '', '供应商 ID')
@@ -309,6 +333,9 @@ export function registerBuildRoutes(app, deps) {
       if (current.status !== 'failed') {
         res.status(400).json({ success: false, error: '只有失败的构建任务可以重试' })
         return
+      }
+      if (await pinnedBuildIsObsolete(current, getSourceVersionInfo)) {
+        return res.status(409).json({ success: false, error: '源码版本已变化，请新建构建任务，不要重试旧版本' })
       }
       const submittedBrand = req.body?.brand && typeof req.body.brand === 'object' ? req.body.brand : null
       const currentBrand = current.brand && typeof current.brand === 'object' ? current.brand : null
@@ -534,8 +561,8 @@ export function registerBuildRoutes(app, deps) {
         (current.target === 'desktop' && (!files.includes('latest.yml') || !files.some(name => name.endsWith('.exe')) || files.some(isAndroidBuildArtifact)))
       )
       const status = req.body?.status === 'succeeded' && !invalidArtifacts ? 'succeeded' : 'failed'
-      // A lost response can be retried by the same Worker without publishing again.
-      if (current.status === 'succeeded') {
+      // A delayed result must never resurrect a cancelled or completed task.
+      if (current.status !== 'running') {
         res.json({ success: true, data: { id: current.id, status: current.status } })
         return
       }
@@ -552,7 +579,10 @@ export function registerBuildRoutes(app, deps) {
         files,
         androidBuildError: String(req.body?.androidBuildError || '').slice(0, 1500),
         finishedAt: nowIso(),
-      })
+      }, { expectedStatus: 'running', expectedClaimedBy: workerId })
+      if (!build) {
+        return res.status(409).json({ success: false, error: '构建已结束或已重新分配' })
+      }
       if (req.body?.log) await appendBuildLog(req.params.id, String(req.body.log))
       await touchWorker(workerId, { status: 'online', currentBuildId: '', completed: true })
       res.json({ success: true, data: { id: build.id, status: build.status } })

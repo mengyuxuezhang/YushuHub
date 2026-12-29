@@ -4416,6 +4416,11 @@ async function projectArtifactUploadGrant(build) {
 async function submitBuildToCenter(build, project, user, publicUrls = {}) {
   const config = await getBuildCenterConfig()
   if (!config.enabled) return build
+  // Do not overwrite an intervening finish or a recovered center response.
+  const saveSubmission = async patch => {
+    const saved = await updateBuild(build.id, patch, { expectedStatus: 'queued', expectedUpdatedAt: build.updatedAt })
+    return saved ?? findBuildById(build.id)
+  }
   try {
     if (build.target !== 'combined') {
       const sourceInfo = await getVisibleSourceVersionInfo()
@@ -4425,7 +4430,9 @@ async function submitBuildToCenter(build, project, user, publicUrls = {}) {
     }
     const brand = await prepareBuildCenterBrand(build, project, user, publicUrls)
     const { [privateUploadField]: _uploadGrant, ...publicBrand } = brand
-    build = await updateBuild(build.id, { brand: publicBrand })
+    const submitting = await updateBuild(build.id, { brand: publicBrand }, { expectedStatus: 'queued' })
+    if (!submitting) return findBuildById(build.id)
+    build = submitting
     const submitted = await buildCenterApi('/api/center/builds', {
       supplierId: config.supplierId,
       localBuildId: build.id,
@@ -4438,7 +4445,7 @@ async function submitBuildToCenter(build, project, user, publicUrls = {}) {
       projectIds: await listLocalSupplierProjectIds(),
     }, config)
     const nextLog = `${build.log || ''}[admin] Submitted to Agent build center: ${submitted.id}\n`
-    return updateBuild(build.id, {
+    return saveSubmission({
       status: submitted.status === 'succeeded' ? 'running' : submitted.status || 'queued',
       version: submitted.version || build.version || '',
       brand: submitted.brandMetadataOnly ? brand : submitted.brand || brand,
@@ -4448,8 +4455,8 @@ async function submitBuildToCenter(build, project, user, publicUrls = {}) {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     const recovered = await findSubmittedCenterBuild(build, (pathname, body) => buildCenterApi(pathname, body, config)).catch(() => null)
-    if (recovered) return updateBuild(build.id, centerSubmissionPatch(build, recovered))
-    return updateBuild(build.id, {
+    if (recovered) return saveSubmission(centerSubmissionPatch(build, recovered))
+    return saveSubmission({
       status: 'failed',
       error: `提交官方构建中心失败：${message}`,
       log: `${build.log || ''}[admin] Failed to submit to Agent build center: ${message}\n`,
@@ -4711,6 +4718,10 @@ async function updateBuild(buildId, patch, options = {}) {
   if (expectedUpdatedAt != null) {
     condition += ' AND updated_at = ?'
     values.push(toMysqlDateTime(expectedUpdatedAt))
+  }
+  if (options.expectedClaimedBy != null) {
+    condition += ' AND BINARY claimed_by = BINARY ?'
+    values.push(options.expectedClaimedBy)
   }
   const sql = `UPDATE ai_builds SET ${fields.join(', ')} WHERE id = ?${condition}`
   if (Object.hasOwn(patch, 'transferProgress')) {
@@ -7114,6 +7125,7 @@ registerBuildRoutes(app, {
   claimNextBuild,
   projectToBrand,
   getSourceVersionInfo: getClientSourceVersionInfo,
+  getVisibleSourceVersionInfo,
   touchWorker,
   appendBuildLog,
 })

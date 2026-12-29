@@ -21,7 +21,7 @@ export function officialServicePolicy(path) {
   }
   if (path === '/api/center/model-service-config') return { audience: 'official-resources', permission: null }
   const permission = /^\/api\/center\/builds\/[^/]+\/(?:publish|artifacts\/cleanup)$/.test(path) ? 'builds.publish'
-    : path === '/api/center/builds' || /^\/api\/center\/builds\/[^/]+\/retry$/.test(path) ? 'builds.create'
+    : path === '/api/center/builds' || /^\/api\/center\/builds\/[^/]+\/(?:retry|finish)\/?$/i.test(path) ? 'builds.create'
       : path.startsWith('/api/center/projects/') ? 'projects.manage' : null
   return { audience: 'official-build', permission }
 }

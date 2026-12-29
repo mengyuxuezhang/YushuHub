@@ -21,6 +21,10 @@ test('official services verify purpose and trusted subject before creating busin
   assert.equal((await attempt('forged')).error.code,'ORGANIZATION_MISMATCH');assert.equal(calls.length,0)
   const accepted=await attempt('agent');assert(accepted.continued);assert.equal(accepted.req.centerSupplier.centralAuthorization,true);assert.equal(calls.length,2)
   assert.equal((await attempt('agent','/api/center/builds/job/publish')).error.code,'CAPABILITY_DENIED')
+  assert.ok((await attempt('agent','/api/center/builds/job/finish')).continued)
+  claims.grant.capabilities = []
+  assert.equal((await attempt('agent','/api/center/builds/job/finish')).error.code,'CAPABILITY_DENIED')
+  assert.equal((await attempt('agent','/api/center/builds/job/finish/')).error.code,'CAPABILITY_DENIED')
   assert.equal(officialServicePolicy('/api/center/source-version').audience,'official-updates')
   assert.equal(officialServicePolicy('/api/center/curated-skills/demo/versions/1/package').permission,'curated_skills.distribute')
 })

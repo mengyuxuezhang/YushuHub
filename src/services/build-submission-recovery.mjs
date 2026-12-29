@@ -43,8 +43,10 @@ export async function recoverUnlinkedCenterBuilds({ database, normalizeBuild, up
   for (const build of builds) {
     const remote = (Array.isArray(remotes) ? remotes : []).find(item => item.centerLocalBuildId === build.id && item.brand?.sourceProjectId === build.projectId)
     if (!remote) continue
-    await updateBuild(build.id, centerSubmissionPatch(build, remote))
-    recovered += 1
+    const saved = await updateBuild(build.id, centerSubmissionPatch(build, remote), {
+      expectedStatus: build.status, expectedUpdatedAt: build.updatedAt,
+    })
+    if (saved) recovered += 1
   }
   return recovered
 }
