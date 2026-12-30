@@ -83,8 +83,15 @@ export function createProjectDownloadService({ findProject, findLatestRelease, f
       if (kind === 'update') return androidUpdateManifest(release)
       if (androidPublishedFile(release)) {
         const shared = androidSharedSource(release)
-        if (kind === 'page') return { signedRelease: true, buildId: release.buildId,
-          repositoryUrl: shared?.repositoryUrl || androidSourceRepositoryUrl(androidSourceRepository) }
+        if (kind === 'page') return {
+          signedRelease: true,
+          buildId: release.buildId,
+          appName: project.appName,
+          iconUrl: project.iconUrl || project.logoUrl,
+          version: release.version,
+          size: release.size,
+          repositoryUrl: shared?.repositoryUrl || androidSourceRepositoryUrl(androidSourceRepository),
+        }
         if (kind !== 'source') return androidPublishedFile(release)
         if (shared) return { ...shared, brandUrl: androidPublishedFile(release, ANDROID_BRAND), version: androidUpdateManifest(release)?.version }
         return release.sourceRevision ? null : androidPublishedFile(release, ANDROID_SOURCE)

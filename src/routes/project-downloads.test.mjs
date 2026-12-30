@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
+import qrcode from 'qrcode-generator'
 import { desktopUpdatePaths, registerProjectDownloadRoutes } from './project-downloads.mjs'
 import { createProjectDownloadService, desktopUpdateBaseUrl } from '../services/project-downloads.mjs'
 
@@ -94,6 +95,58 @@ test('public GET/HEAD alias redirects to the current formal release without auth
   assert.ok(sourcePage.includes('https://cdn.example.test/brand/build/android-brand.zip'))
   assert.equal((await request('/api/client/android-download/brand/apk/published-one')).headers.get('location'), 'https://cdn.example.test/brand/build/android-arm64.apk')
   assert.equal((await request('/api/client/android-download/brand/source/wrong-build')).status, 404)
+})
+
+test('Android Beta page shows only public project data and pins the displayed release', async t => {
+  const app = express()
+  const project = {
+    status: 'enabled', appName: '青屿 & <script>项目</script>',
+    iconUrl: 'https://admin.example.test/uploads/app/icon.png?v=1&size=128', ownerUsername: 'private-owner',
+  }
+  const release = {
+    status: 'published', buildId: 'v14', url: 'https://storage.example.test/brand_test/build',
+    version: '0.1.14', size: 134742016, versionCode: 123, sha256: 'b'.repeat(64),
+  }
+  registerProjectDownloadRoutes(app, {
+    adminBaseUrl: 'https://admin.example.test',
+    downloads: createProjectDownloadService({
+      findProject: async () => project,
+      findLatestAndroidRelease: async () => release,
+    }),
+  })
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const path = '/api/client/android-download/brand_test'
+  const base = `http://127.0.0.1:${server.address().port}${path}`
+  const response = await fetch(base + '/file', { redirect: 'error', headers: { 'x-forwarded-host': 'other.example.test' } })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /text\/html/)
+  assert.match(response.headers.get('cache-control'), /no-store/)
+  const page = await response.text()
+  assert.match(page, /青屿 &amp; &lt;script&gt;项目&lt;\/script&gt;/)
+  assert.match(page, /src="\/uploads\/app\/icon.png\?v=1&amp;size=128"/)
+  assert.match(page, />Beta</)
+  assert.match(page, /v0\.1\.14/)
+  assert.match(page, /128\.5 MB/)
+  assert.match(page, /arm64/)
+  assert.ok(page.includes(`href="${path}/apk/v14"`))
+  assert.ok(page.includes(`href="${path}/source/v14"`))
+  assert.doesNotMatch(page, /<script|private-owner|storage\.example\.test/)
+  const qr = qrcode(0, 'M')
+  qr.addData(`https://admin.example.test${path}/file`)
+  qr.make()
+  assert.ok(page.includes(qr.createDataURL(4)))
+  assert.equal((await (await fetch(base + '/update.json')).json()).version, '0.1.14+123')
+
+  project.iconUrl = 'https://external.example.test/uploads/logo.png'
+  project.appName = ''
+  delete release.version
+  delete release.size
+  const legacy = await (await fetch(base + '/file')).text()
+  assert.match(legacy, /<h1>Android 客户端 /)
+  assert.match(legacy, /apk\/v14/)
+  assert.doesNotMatch(legacy, /external\.example\.test|undefined|NaN|128\.5 MB|v0\.1\.14/)
 })
 
 test('desktop and Android update URLs survive local, R2 and OSS releases and preserve versioned downloads', async t => {

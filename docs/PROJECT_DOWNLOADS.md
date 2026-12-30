@@ -18,6 +18,12 @@ https://admin.example.com/updates/ai/sample/sample-desktop-latest-x64.exe
 - Android 继续使用管理端的 `/api/client/android-download/<项目ID>/update.json`。清单从正式发布记录读出当前 APK 地址，下载页的 APK 链接也使用该记录。正式包可以位于本地、R2 或阿里云 OSS。
 - 调整存储设置后，更新入口继续使用上一次正式发布的位置，直到下一次正式推送成功。旧客户端如果写入的是对象存储直连地址，应先在该地址发布一次内置固定入口的桌面包，并保留原地址一段时间，让已安装用户过渡。已经下线或不受本站控制的旧域名需要恢复原地址或让用户手动安装一次。
 
+## Android 下载页
+
+每个站点的管理端使用同一套模板生成 `/api/client/android-download/<项目ID>/file`。已发布 Android 安装包的项目展示应用名称、本站上传的图标、实际版本和包大小。缺少图标时使用 Android 图标。页面上的 Beta 标识不改变 APK 版本、发布状态或客户端更新清单。
+
+桌面浏览器的二维码由管理端根据配置的 HTTPS 公开地址生成，扫码打开该项目的下载页。页面上的 APK 和源码链接指向打开页面时的发布记录。仅配置了外部下载链接的旧项目继续使用原有跳转。
+
 ## 升级与反向代理
 
 应用启动的兼容迁移给 `ai_projects` 增加 `latest_download_file_name VARCHAR(128) NOT NULL DEFAULT ''`，已有项目默认关闭，不改变既有更新源。按正常发布流程备份后升级；不要为单独试验改动正式数据库。
