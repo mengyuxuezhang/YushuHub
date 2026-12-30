@@ -1,4 +1,5 @@
 import { ensurePluginMarketSchema } from './plugin-market-schema.mjs'
+import { ensureInvoiceSchema } from './invoice-schema.mjs'
 import { backfillImageSpecs, retireImageReferencePricing } from '../services/image-specs-migration.mjs'
 import { consolidatePricingPlans } from '../services/pricing-current-plan-migration.mjs'
 import crypto from 'node:crypto'
@@ -1806,6 +1807,7 @@ export async function initDatabase(options = {}) {
   await ensureIndex('ai_redeem_codes', 'idx_ai_redeem_codes_used_device', 'ADD KEY idx_ai_redeem_codes_used_device (used_device_id)')
 
   await ensurePluginMarketSchema(pool)
+  await ensureInvoiceSchema(pool)
   await ensureColumn('ai_plugin_versions', 'status', "ENUM('draft','published') NOT NULL DEFAULT 'published'")
 
   await pool.query(`CREATE TABLE IF NOT EXISTS ai_curated_skills (

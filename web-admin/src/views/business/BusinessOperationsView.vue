@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import DepartmentFilter from "@/components/business/DepartmentFilter.vue";
+import InvoiceManagement from "@/components/business/InvoiceManagement.vue";
+import { useTemplateRef } from "vue";
 import { RouterLink } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 import {CreditCard,Plus,RefreshCw} from "@lucide/vue";
@@ -15,11 +17,12 @@ import {formatUnitPriceCny,membershipUnitPriceCny} from "@/utils/pricing-points"
 const auth = useAuthStore();
 const props = defineProps<{ section: BusinessSection }>();
 const b = useBusinessOperations(props.section);
+const invoices = useTemplateRef("invoices");
 function filterDepartment(id:string){b.departmentFilter.value=id;b.page.value=1;b.load()}
 const meta = {
   "end-users": ["终端用户", "个人账号、登录状态、会员权益、模型授权和积分操作"],
   memberships: ["会员卡", "会员权益、价格和模型可用范围"],
-  payments: ["支付中心", "支付服务安全配置和订单状态"],
+  payments: ["支付中心", "配置支付、查询订单和处理开票申请"],
   credits: ["积分流水", "充值、消费与调整流水"],
   "redeem-codes": ["兑换码", "批量生成、查询和管理兑换权益"],
 }[props.section];
@@ -44,7 +47,7 @@ function formatDate(value:any){
         <p>{{ meta[1] }}</p>
       </div>
       <div class="heading-actions">
-        <button class="secondary-button" @click="b.load">
+        <button class="secondary-button" :disabled="invoices?.busy" @click="invoices ? invoices.load() : b.load()">
           <RefreshCw :size="16" />刷新</button
         ><button
           v-if="section === 'end-users' || section === 'memberships' || section === 'redeem-codes' || (section === 'payments' && b.activeTab.value === 'primary')"
@@ -68,6 +71,7 @@ function formatDate(value:any){
     <nav v-if="section === 'payments'" class="page-tabs">
       <button :class="{ active: b.activeTab.value === 'primary' }" @click="b.activeTab.value = 'primary'">支付配置</button>
       <button :class="{ active: b.activeTab.value === 'orders' }" @click="b.activeTab.value = 'orders'">支付订单</button>
+      <button v-if="auth.can('payments.manage')" :class="{ active: b.activeTab.value === 'invoices' }" @click="b.activeTab.value = 'invoices'">开票管理</button>
     </nav>
     <DepartmentFilter v-if="section === 'end-users'" :filter="b.departmentFilter.value" @filter="filterDepartment" />
     <BusinessSearchToolbar :section="section" :title="meta[0]" :b="b" />
@@ -257,6 +261,7 @@ function formatDate(value:any){
           </footer>
         </article>
       </div>
+      <InvoiceManagement v-else-if="b.activeTab.value === 'invoices' && auth.can('payments.manage')" ref="invoices" />
       <div v-else class="table-panel panel-card">
         <div class="data-table-scroll">
           <table class="data-table business-data-table">

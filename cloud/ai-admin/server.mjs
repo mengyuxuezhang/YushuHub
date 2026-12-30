@@ -133,6 +133,7 @@ import { registerAndroidSigningRoutes } from '../../src/routes/android-signing.m
 import { registerMembershipRoutes } from '../../src/routes/memberships.mjs'
 import { registerDailyCheckInRoutes } from '../../src/routes/daily-check-in.mjs'
 import { registerPaymentRoutes } from '../../src/routes/payments.mjs'
+import { registerInvoiceRoutes } from '../../src/routes/invoices.mjs'
 import { registerPluginMarketRoutes } from '../../src/routes/plugin-market.mjs'
 import { registerCuratedSkillRoutes } from '../../src/routes/curated-skills.mjs'
 import { registerCuratedMcpRoutes } from '../../src/routes/curated-mcps.mjs'
@@ -6886,6 +6887,7 @@ registerMembershipRoutes(app, {
   getSupplierLicense,
 })
 registerDailyCheckInRoutes(app)
+registerInvoiceRoutes(app, { keyOwnerUserIdForEndUser })
 registerPaymentRoutes(app, {
   keyOwnerUserIdForEndUser,
 })

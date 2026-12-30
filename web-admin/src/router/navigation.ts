@@ -201,7 +201,7 @@ export const navigationSections: NavigationSection[] = [
       {
         path: "/payments",
         title: "支付中心",
-        subtitle: "支付配置和订单",
+        subtitle: "支付配置、订单和开票",
         icon: ReceiptText,
         permissions: ["payments.manage"],
         phase: "P7",
