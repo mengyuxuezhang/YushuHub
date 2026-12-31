@@ -18,10 +18,16 @@ export async function setInvoicingEnabled(ownerId, actorId, enabled) {
   return { enabled }
 }
 
+// Stale claims (e.g. an interrupted process) can be retried. Never infer delivery from a timeout.
+const mailState = `CASE WHEN d.mail_status = 'sending' AND d.mail_started_at < NOW(3) - INTERVAL 5 MINUTE
+  THEN 'unknown' ELSE d.mail_status END AS mail_state`
+const deliveryJoin = "LEFT JOIN ai_invoice_deliveries d ON d.invoice_id = i.id AND d.active = 1 AND i.status = 'issued'"
+
 function invoiceInfo(row) {
   return {
     id: row.id, status: row.status, titleType: row.title_type, title: row.title,
     taxId: row.tax_id, email: row.email, amountFen: Number(row.amount_fen), orderCount: row.order_count,
+    deliveryId: row.delivery_id || null, mailStatus: row.mail_state || null,
     invoiceNo: row.invoice_no || '', rejectReason: row.reject_reason,
     createdAt: row.created_at, processedAt: row.processed_at,
   }
@@ -44,10 +50,11 @@ export async function listClientOrders(ownerId, userId, query) {
   // Only expose display fields. Never return provider credentials, payment URLs or raw callbacks.
   const [rows] = await db().query(
     `SELECT ${orderColumns}, o.provider, o.currency, o.status AS order_status,
-            o.created_at AS order_created_at, o.paid_at, i.*
+            o.created_at AS order_created_at, o.paid_at, i.*, d.id AS delivery_id, ${mailState}
        FROM ai_payment_orders o
        LEFT JOIN ai_invoice_requests i ON i.owner_user_id = o.owner_user_id AND i.user_id = o.user_id
          AND i.id = (SELECT l.invoice_id FROM ai_invoice_orders l WHERE l.order_id = o.id ORDER BY l.id DESC LIMIT 1)
+       ${deliveryJoin}
       WHERE o.owner_user_id = ? AND o.user_id = ?
       ORDER BY o.created_at DESC, o.id DESC LIMIT ? OFFSET ?`,
     [ownerId, userId, pagination.pageSize, pagination.offset],
@@ -77,14 +84,24 @@ export async function listInvoices(ownerId, query) {
     ))`)
     params.push(...search.params, `%${search.search}%`)
   }
-  const from = `FROM ai_invoice_requests i LEFT JOIN ai_end_users u ON u.id = i.user_id WHERE ${where.join(' AND ')}`
-  const [[{ total }]] = await db().query(`SELECT COUNT(*) AS total ${from}`, params)
+  const from = 'FROM ai_invoice_requests i LEFT JOIN ai_end_users u ON u.id = i.user_id'
+  const filter = `WHERE ${where.join(' AND ')}`
+  const [[{ total }]] = await db().query(`SELECT COUNT(*) AS total ${from} ${filter}`, params)
   const [rows] = await db().query(
-    `SELECT i.*, u.username, u.display_name ${from} ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?`,
+    `SELECT i.*, u.username, u.display_name, d.id AS delivery_id, ${mailState},
+            d.mail_attempts, d.mail_error, d.last_sent_at,
+            revoked.revoked_at, revoked.revoke_reason
+       ${from} ${deliveryJoin}
+       LEFT JOIN ai_invoice_deliveries revoked ON revoked.id = (
+         SELECT h.id FROM ai_invoice_deliveries h WHERE h.invoice_id = i.id AND h.active IS NULL
+          ORDER BY h.revoked_at DESC, h.id DESC LIMIT 1
+       ) ${filter} ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?`,
     [...params, pagination.pageSize, pagination.offset],
   )
   const items = rows.map(row => ({
-    ...invoiceInfo(row), userId: row.user_id, username: row.username || '', displayName: row.display_name || '', orders: [],
+    ...invoiceInfo(row), mailAttempts: row.mail_attempts || 0, mailError: row.mail_error || '',
+    lastSentAt: row.last_sent_at, revokedAt: row.revoked_at, revokeReason: row.revoke_reason || '',
+    userId: row.user_id, username: row.username || '', displayName: row.display_name || '', orders: [],
   }))
   if (items.length) {
     const byId = new Map(items.map(item => [item.id, item]))
@@ -121,7 +138,7 @@ export async function insertInvoice(conn, ownerId, userId, id, amountFen, input)
 
 export async function lockInvoice(conn, ownerId, id) {
   const [[row]] = await conn.query(
-    'SELECT user_id, status, amount_fen, order_count FROM ai_invoice_requests WHERE id = ? AND owner_user_id = ? FOR UPDATE',
+    'SELECT user_id, status, amount_fen, order_count, email, invoice_no FROM ai_invoice_requests WHERE id = ? AND owner_user_id = ? FOR UPDATE',
     [id, ownerId],
   )
   return row

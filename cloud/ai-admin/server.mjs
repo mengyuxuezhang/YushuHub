@@ -6887,7 +6887,7 @@ registerMembershipRoutes(app, {
   getSupplierLicense,
 })
 registerDailyCheckInRoutes(app)
-registerInvoiceRoutes(app, { keyOwnerUserIdForEndUser })
+registerInvoiceRoutes(app, { keyOwnerUserIdForEndUser, getPlatformSettings })
 registerPaymentRoutes(app, {
   keyOwnerUserIdForEndUser,
 })

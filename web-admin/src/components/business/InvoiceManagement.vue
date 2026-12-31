@@ -8,7 +8,7 @@ import DataPagination from '@/components/common/DataPagination.vue'
 import SearchToolbar from '@/components/common/SearchToolbar.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import { useFeedbackStore } from '@/stores/feedback'
-import { invoiceAmount, invoiceDate, invoiceStates } from '@/utils/invoices'
+import { invoiceAmount, invoiceDate, invoiceStates, mailStates } from '@/utils/invoices'
 import InvoiceDrawer from './InvoiceDrawer.vue'
 
 const feedback = useFeedbackStore()
@@ -58,7 +58,7 @@ async function toggle() {
     const confirmed = await feedback.confirm({
       title: enable ? '开启开票申请？' : '关闭开票申请？',
       message: enable
-        ? '用户可以在订单中心提交开票申请。请安排人员开具发票并通过邮件发送。'
+        ? '用户可以在订单中心提交开票申请。请先配置邮件服务。上传发票 PDF 并确认后，系统将自动发至收票邮箱。'
         : '用户将看到“暂时不支持开票”的提示。已提交的申请仍可处理。',
       confirmText: enable ? '开启' : '关闭',
       tone: enable ? 'primary' : 'danger',
@@ -136,7 +136,13 @@ defineExpose({ busy, load })
                 <span class="metric-number compact">{{ invoiceAmount(item.amountFen) }}</span>
                 <small>{{ item.orders.length }} 笔订单</small>
               </td>
-              <td class="invoice-status"><StatusBadge v-bind="invoiceStates[item.status]" /></td>
+              <td class="invoice-status">
+                <StatusBadge v-bind="invoiceStates[item.status]" />
+                <small v-if="item.status === 'issued'" :class="{ 'mail-alert': item.mailStatus !== 'sent' }">
+                  {{ item.mailStatus ? mailStates[item.mailStatus] : '未上传 PDF' }}
+                </small>
+                <small v-else-if="item.status === 'pending' && item.revokedAt">已撤销，待重办</small>
+              </td>
               <td class="action-column">
                 <button class="text-button" :disabled="busy" @click="selected = item">
                   {{ item.status === 'pending' ? '处理申请' : '查看详情' }}
@@ -203,6 +209,7 @@ defineExpose({ busy, load })
 .invoice-list { container-type: inline-size; }
 .invoice-list table { min-width: 800px; }
 .invoice-list td { max-width: 240px; overflow-wrap: anywhere; }
+.invoice-status .mail-alert { color: var(--danger, #b54708); }
 .invoice-message {
   display: grid;
   place-content: center;

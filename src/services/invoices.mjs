@@ -4,6 +4,9 @@ import { membershipTransaction } from '../db/transaction-retry.mjs'
 import {
   finishInvoice, insertInvoice, invoiceOrderIds, invoicingEnabled, lockInvoice, lockOrders, setInvoicingEnabled,
 } from '../repositories/invoices.mjs'
+import { claimResend, clientDocument, lockDelivery, revokeDocument, storeDocument } from '../repositories/invoice-delivery.mjs'
+import { validInvoicePdf } from './invoice-pdf.mjs'
+import { deliverInvoice } from './invoice-mail.mjs'
 
 export class InvoiceError extends Error {
   constructor(message, status = 400, code = 'INVALID_INVOICE_INPUT') {
@@ -88,7 +91,7 @@ export async function requestInvoice(ownerId, userId, input) {
   })
 }
 
-export async function processInvoice(ownerId, actorId, id, status, input) {
+export async function processInvoice(ownerId, actorId, id, status, input, file, getPlatformSettings) {
   if (!uuid.test(id) || !['issued', 'rejected'].includes(status)) throw new InvoiceError('无效的开票操作')
   const issue = status === 'issued'
   const invoiceNo = issue ? textField(input.invoiceNo, 64, '请填写发票号码，最多 64 个字符') : null
@@ -96,7 +99,8 @@ export async function processInvoice(ownerId, actorId, id, status, input) {
     typeof input.rejectReason === 'string' ? input.rejectReason.replace(/[\r\n]+/g, ' ') : '',
     500, '请填写驳回原因，最多 500 个字符',
   )
-  return membershipTransaction(db(), async conn => {
+  if (issue && !await validInvoicePdf(file)) throw new InvoiceError('请上传有效、未加密的发票 PDF 文件，大小不超过 5 MB')
+  const result = await membershipTransaction(db(), async conn => {
     const row = await lockInvoice(conn, ownerId, id)
     if (!row) throw new InvoiceError('开票申请不存在', 404, 'INVOICE_NOT_FOUND')
     if (row.status !== 'pending') throw new InvoiceError('该申请已处理，请刷新列表', 409, 'INVOICE_PROCESSED')
@@ -112,6 +116,46 @@ export async function processInvoice(ownerId, actorId, id, status, input) {
       if (error.code === 'ER_DUP_ENTRY') throw new InvoiceError('此发票号码已登记，请核对后重试', 409, 'INVOICE_NUMBER_USED')
       throw error
     }
-    return { id, status }
+    if (!issue) return { id, status }
+    const deliveryId = randomUUID()
+    await storeDocument(conn, id, deliveryId, actorId, invoiceNo, file.buffer)
+    return { id, deliveryId, attempt: 1, number: invoiceNo, email: row.email, amountFen: Number(row.amount_fen), pdf: file.buffer }
   })
+  return issue ? deliverInvoice(result, getPlatformSettings) : result
+}
+
+export async function invoiceDocument(ownerId, userId, id, deliveryId) {
+  const pdf = uuid.test(id) && uuid.test(deliveryId) && await clientDocument(ownerId, userId, id, deliveryId)
+  if (!pdf) throw new InvoiceError('发票文件不可用，请刷新订单', 404, 'INVOICE_PDF_UNAVAILABLE')
+  return pdf
+}
+
+export async function changeDelivery(ownerId, actorId, id, action, input, getPlatformSettings) {
+  if (!uuid.test(id) || !['resend', 'revoke'].includes(action)) throw new InvoiceError('无效的开票操作')
+  const revoke = action === 'revoke'
+  const reason = revoke ? textField(
+    typeof input.reason === 'string' ? input.reason.replace(/[\r\n]+/g, ' ') : '',
+    500, '请填写撤销原因，最多 500 个字符',
+  ) : ''
+  const result = await membershipTransaction(db(), async conn => {
+    const row = await lockInvoice(conn, ownerId, id)
+    if (!row) throw new InvoiceError('开票申请不存在', 404, 'INVOICE_NOT_FOUND')
+    const delivery = await lockDelivery(conn, id, !revoke)
+    if (row.status !== 'issued' || (delivery?.id ?? null) !== input.deliveryId ||
+        (delivery?.mail_attempts ?? 0) !== input.mailAttempts) {
+      throw new InvoiceError('开票记录已变更，请刷新后重试', 409, 'INVOICE_PROCESSED')
+    }
+    if (delivery?.busy) throw new InvoiceError('邮件正在发送，请稍后刷新', 409, 'INVOICE_MAIL_BUSY')
+    if (revoke) {
+      await revokeDocument(conn, id, actorId, reason, delivery?.id)
+      return { id, status: 'pending' }
+    }
+    if (!delivery?.pdf) throw new InvoiceError('该记录没有 PDF，请撤销后重新上传发票')
+    await claimResend(conn, delivery.id, actorId)
+    return {
+      id, deliveryId: delivery.id, attempt: delivery.mail_attempts + 1, email: row.email,
+      number: row.invoice_no, amountFen: Number(row.amount_fen), pdf: delivery.pdf,
+    }
+  })
+  return revoke ? result : deliverInvoice(result, getPlatformSettings)
 }

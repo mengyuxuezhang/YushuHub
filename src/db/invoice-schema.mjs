@@ -27,6 +27,28 @@ export async function ensureInvoiceSchema(pool) {
     KEY idx_invoice_owner_status (owner_user_id, status, created_at, id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
 
+  // One active document per application. Revocation keeps the audit trail without the file.
+  await pool.query(`CREATE TABLE IF NOT EXISTS ai_invoice_deliveries (
+    id VARCHAR(64) PRIMARY KEY,
+    invoice_id VARCHAR(64) NOT NULL,
+    active TINYINT(1) NULL DEFAULT 1,
+    invoice_no VARCHAR(64) NOT NULL,
+    pdf MEDIUMBLOB NULL,
+    issued_by VARCHAR(64) NULL,
+    issued_at DATETIME(3) NULL,
+    mail_status ENUM('sending','sent','failed') NULL,
+    mail_attempts INT UNSIGNED NOT NULL DEFAULT 0,
+    mail_started_at DATETIME(3) NULL,
+    mail_actor VARCHAR(64) NULL,
+    mail_error VARCHAR(100) NULL,
+    last_sent_at DATETIME(3) NULL,
+    revoked_at DATETIME(3) NULL,
+    revoked_by VARCHAR(64) NULL,
+    revoke_reason VARCHAR(500) NULL,
+    UNIQUE KEY uk_invoice_delivery (invoice_id, active),
+    FOREIGN KEY (invoice_id) REFERENCES ai_invoice_requests(id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
+
   // Rejection releases the unique slot (NULL) without losing the original order list.
   await pool.query(`CREATE TABLE IF NOT EXISTS ai_invoice_orders (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

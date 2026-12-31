@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:net'
+import { PDFDocument } from 'pdf-lib'
+import { validInvoicePdf } from '../services/invoice-pdf.mjs'
+import { sendInvoiceMail } from '../services/invoice-mail.mjs'
 import express from 'express'
 import mysql from 'mysql2/promise'
 import { initDatabase } from '../db/schema.mjs'
@@ -38,9 +42,78 @@ test('all orders must be paid, in CNY, uniquely matched and safely summable in f
   assert.throws(() => invoiceAmount([valid], 2), { status: 409 })
 })
 
+async function sampleDocument(text = 'Sample') {
+  const doc = await PDFDocument.create()
+  doc.addPage().drawText(text)
+  return Buffer.from(await doc.save())
+}
+
+test('requires a readable PDF, not just its extension or signature', async () => {
+  const file = { originalname: 'invoice.PDF', mimetype: 'application/pdf', buffer: await sampleDocument() }
+  assert.equal(await validInvoicePdf(file), true)
+  const active = await PDFDocument.load(file.buffer)
+  active.addJavaScript('test', 'void 0')
+  assert.equal(await validInvoicePdf({ ...file, buffer: Buffer.from(await active.save()) }), false)
+  for (const invalid of [undefined, { ...file, originalname: 'a.png' }, { ...file, mimetype: 'image/png' },
+    { ...file, buffer: Buffer.alloc(5 * 1024 * 1024 + 1) }, { ...file, buffer: Buffer.from('%PDF-1.7\ninvalid\n%%EOF') },
+  ]) assert.equal(await validInvoicePdf(invalid), false)
+})
+
+// A loopback-only SMTP sink. Never contact the site's configured service in tests.
+async function mailbox(t) {
+  const messages = []
+  const server = createServer(socket => {
+    socket.on('error', () => {})
+    socket.write('220 localhost ready\r\n')
+    let data = '', message = null, recipient
+    socket.on('data', chunk => {
+      data += chunk.toString()
+      while (data.includes('\r\n')) {
+        const line = data.slice(0, data.indexOf('\r\n'))
+        data = data.slice(line.length + 2)
+        if (message !== null) {
+          if (line !== '.') { message.push(line); continue }
+          messages.push({ recipient, data: message.join('\n') })
+          message = null
+        } else if (line.startsWith('EHLO')) { socket.write('250-localhost\r\n250 AUTH PLAIN\r\n'); continue }
+        else if (line.startsWith('AUTH PLAIN')) { socket.write('235 OK\r\n'); continue }
+        else if (line.startsWith('RCPT TO:')) recipient = line
+        else if (line === 'DATA') { message = []; socket.write('354 proceed\r\n'); continue }
+        else if (line === 'QUIT') { socket.end('221 bye\r\n'); return }
+        socket.write('250 OK\r\n')
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  return {
+    messages,
+    settings: {
+      smtpHost: '127.0.0.1', smtpPort: server.address().port, smtpSecure: false,
+      smtpUser: 'fixture', smtpPass: 'fixture', smtpFromEmail: 'invoices@example.invalid',
+    },
+  }
+}
+
+test('platform SMTP receives exactly the original PDF as an attachment', async t => {
+  const { messages, settings } = await mailbox(t)
+  const pdf = await sampleDocument()
+  const job = { email: personal.email, pdf, number: 'SAMPLE', amountFen: 100 }
+  assert.match(await sendInvoiceMail({}, job), /SMTP/)
+  assert.equal(await sendInvoiceMail(settings, job), null)
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].recipient, 'RCPT TO:<' + personal.email + '>')
+  assert.match(messages[0].data, /Content-Type: application\/pdf/i)
+  assert.match(messages[0].data, /Content-Disposition: attachment/i)
+  assert.ok(messages[0].data.replaceAll('\n', '').includes(pdf.toString('base64')))
+})
+
 const databaseUrl = process.env.TEST_INVOICE_MYSQL_URL
 
-test('invoice flow enforces permissions, tenant isolation, atomic batches, reapplication and finality', { skip: !databaseUrl }, async () => {
+test('invoice flow enforces permissions, tenant isolation, atomic batches, reapplication and finality', { skip: !databaseUrl }, async t => {
+  const { messages, settings } = await mailbox(t)
+  let mailSettings = settings
+  const document = await sampleDocument()
   const url = new URL(databaseUrl)
   const database = await mysql.createConnection(url.href)
   const name = 'test_invoices_' + randomUUID().replaceAll('-', '')
@@ -87,23 +160,35 @@ test('invoice flow enforces permissions, tenant isolation, atomic batches, reapp
     })
     const app = express()
     app.use(express.json())
-    const deps = { keyOwnerUserIdForEndUser: async () => 'shop' }
+    const deps = { keyOwnerUserIdForEndUser: async () => 'shop', getPlatformSettings: async key => {
+      assert.equal(key, 'platform')
+      return mailSettings
+    } }
     registerInvoiceRoutes(app, deps)
     registerPaymentRoutes(app, deps)
     await new Promise(resolve => { server = app.listen(0, '127.0.0.1', resolve) })
     async function call(path, actor, body) {
       const res = await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
         method: body ? 'POST' : 'GET',
-        headers: { 'content-type': 'application/json', ...(actor ? path.startsWith('client/') ? { authorization: 'Bearer ' + actor } : { 'x-admin': actor } : {}) },
-        body: body && JSON.stringify(body),
+        headers: { ...(body instanceof FormData ? {} : { 'content-type': 'application/json' }), ...(actor ? path.startsWith('client/') ? { authorization: 'Bearer ' + actor } : { 'x-admin': actor } : {}) },
+        body: body instanceof FormData ? body : body && JSON.stringify(body),
       })
+      if (res.headers.get('content-type') === 'application/pdf') {
+        assert.equal(res.headers.get('cache-control'), 'no-store')
+        return { status: res.status, pdf: Buffer.from(await res.arrayBuffer()) }
+      }
       return { status: res.status, ...await res.json() }
     }
     const orders = async () => (await call('client/payment-orders', 'alice')).data
     const request = (orderIds, fields = personal) => call('client/invoices', 'alice', { ...fields, orderIds, amountFen: 77777, userId: 'bob' })
     const toggle = enabled => call('invoices/settings', 'finance', { enabled, ownerUserId: 'other' })
     const admin = (query = '') => call('invoices' + query, 'finance')
-    const issue = (id, invoiceNo) => call('invoices/' + id + '/issue', 'finance', { invoiceNo })
+    const issue = (id, invoiceNo, actor = 'finance', bytes = document) => {
+      const body = new FormData()
+      body.append('invoiceNo', invoiceNo)
+      body.append('pdf', new Blob([bytes], { type: 'application/pdf' }), 'invoice.pdf')
+      return call('invoices/' + id + '/issue', actor, body)
+    }
     const reject = (id, rejectReason) => call('invoices/' + id + '/reject', 'finance', { rejectReason })
 
     assert.equal((await call('client/payment-orders')).status, 401)
@@ -135,7 +220,11 @@ test('invoice flow enforces permissions, tenant isolation, atomic batches, reapp
     assert.deepEqual(records.items[0].orders.map(order => order.id).sort(), [a, b].sort())
     assert.equal((await admin('?search=alice')).data.total, 1)
     assert.equal((await call('invoices', 'other')).data.total, 0)
-    assert.equal((await call('invoices/' + id + '/issue', 'other', { invoiceNo: 'wrong' })).status, 404)
+    assert.equal((await issue(id, 'wrong', 'other')).status, 404)
+    assert.equal((await call('invoices/' + id + '/issue', 'finance', { invoiceNo: 'missing' })).status, 400)
+    assert.equal((await issue(id, 'invalid', 'finance', Buffer.from('text'))).status, 400)
+    assert.equal((await issue(id, 'invalid', 'finance', Buffer.alloc(5 * 1024 * 1024 + 1))).status, 413)
+    assert.equal(messages.length, 0)
     assert.equal((await call('client/payment-orders', 'bob')).data.items[0].invoice, null)
     assert.equal((await reject(id, ' ')).status, 400)
     assert.equal((await issue(id, '')).status, 400)
@@ -168,6 +257,62 @@ test('invoice flow enforces permissions, tenant isolation, atomic batches, reapp
     assert.equal((await reject(single.id, '订单已退款')).status, 200)
     const [[counts]] = await pool.query("SELECT COUNT(*) AS n FROM ai_invoice_requests WHERE processed_by = 'finance'")
     assert.equal(counts.n, 3)
+    assert.equal(result.mailStatus, 'sent')
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].recipient, 'RCPT TO:<' + personal.email + '>')
+    const file = 'client/invoices/' + second.id + '/pdf/' + result.deliveryId
+    assert.deepEqual((await call(file, 'alice')).pdf, document)
+    assert.equal((await call(file, 'bob')).status, 404)
+    assert.equal((await call(file)).status, 401)
+    const change = (action, patch = {}, actor = 'finance') => call('invoices/' + second.id + '/' + action, actor, {
+      deliveryId: result.deliveryId, mailAttempts: 1, reason: '测试撤销', email: 'other@example.invalid', ...patch,
+    })
+    assert.equal((await change('revoke', { reason: '' })).status, 400)
+    assert.equal((await change('revoke', {}, 'other')).status, 404)
+    assert.equal((await change('resend', {}, 'reader')).status, 403)
+    assert.equal((await change('resend', { deliveryId: null })).status, 409)
+    const retries = await Promise.all([change('resend'), change('resend')])
+    assert.deepEqual(retries.map(r => r.status).sort(), [200, 409])
+    assert.equal(messages.length, 2)
+    assert.equal(messages[1].recipient, messages[0].recipient)
+    assert.ok(messages[1].data.replaceAll('\n', '').includes(document.toString('base64')))
+    assert.equal((await change('revoke', { mailAttempts: 2 })).data.status, 'pending')
+    assert.equal((await call(file, 'alice')).status, 404)
+    assert.equal((await request([b])).status, 409)
+    assert.equal((await admin('?status=pending')).data.items[0].invoiceNo, '')
+    mailSettings = {}
+    const newPdf = await sampleDocument('Replacement')
+    const reissued = (await issue(second.id, result.invoiceNo, 'finance', newPdf)).data
+    assert.equal(reissued.status, 'issued')
+    assert.equal(reissued.mailStatus, 'failed')
+    assert.match(reissued.mailError, /SMTP/)
+    const updated = (await admin('?status=issued')).data.items[0]
+    assert.equal(updated.mailAttempts, 1)
+    assert.equal(updated.mailStatus, 'failed')
+    assert.ok(updated.revokedAt)
+    assert.equal(updated.revokeReason, '测试撤销')
+    assert.ok(!('revokeReason' in (await orders()).items.find(o => o.id === a).invoice))
+    assert.equal((await call(file, 'alice')).status, 404)
+    assert.equal((await change('revoke')).status, 409)
+    assert.deepEqual((await call(file.replace(result.deliveryId, updated.deliveryId), 'alice')).pdf, newPdf)
+    mailSettings = settings
+    assert.equal((await change('resend', { deliveryId: updated.deliveryId })).data.mailStatus, 'sent')
+    assert.equal(messages.length, 3)
+    assert.ok(messages[2].data.replaceAll('\n', '').includes(newPdf.toString('base64')))
+    await pool.query("UPDATE ai_invoice_deliveries SET mail_status='sending' WHERE id=?", [updated.deliveryId])
+    const version = { deliveryId: updated.deliveryId, mailAttempts: 2 }
+    assert.equal((await change('revoke', version)).code, 'INVOICE_MAIL_BUSY')
+    assert.equal((await change('resend', version)).code, 'INVOICE_MAIL_BUSY')
+    await pool.query("UPDATE ai_invoice_deliveries SET mail_started_at=NOW() - INTERVAL 6 MINUTE WHERE id=?", [updated.deliveryId])
+    assert.equal((await admin('?status=issued')).data.items[0].mailStatus, 'unknown')
+    assert.equal((await change('revoke', version)).status, 200)
+    await pool.query("UPDATE ai_invoice_requests SET status='issued', invoice_no='LEGACY' WHERE id=?", [second.id])
+    const legacy = { deliveryId: null, mailAttempts: 0 }
+    assert.equal((await change('resend', legacy)).status, 400)
+    assert.equal((await change('revoke', legacy)).status, 200)
+    assert.equal((await orders()).items.find(o => o.id === a).invoice.status, 'pending')
+    const [[audit]] = await pool.query("SELECT COUNT(*) AS n FROM ai_invoice_deliveries WHERE revoked_by='finance' AND pdf IS NULL AND active IS NULL")
+    assert.equal(audit.n, 3)
   } finally {
     if (server) await new Promise(resolve => server.close(resolve))
     await pool?.end()

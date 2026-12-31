@@ -6,6 +6,7 @@ import { useFeedbackStore } from '@/stores/feedback'
 import BusinessOperationsView from '@/views/business/BusinessOperationsView.vue'
 
 const pending: Invoice = {
+  deliveryId: null, mailAttempts: 0, mailStatus: null, lastSentAt: null, revokedAt: null, revokeReason: '', mailError: '',
   id: 'request/1', userId: 'u1', username: 'sample', displayName: '示例用户',
   titleType: 'company', title: '测试科技有限公司', taxId: 'TEST123456789', email: 'bill@example.com',
   amountFen: 4089, status: 'pending', invoiceNo: '', rejectReason: '', createdAt: '2026-10-17T07:00:00Z', processedAt: null,
@@ -13,6 +14,11 @@ const pending: Invoice = {
     { id: '1', orderNo: 'ORDER01', cardName: '月卡', packageName: '基础版', amountFen: 2990 },
     { id: '2', orderNo: 'ORDER02', cardName: '周卡', packageName: '标准版', amountFen: 1099 },
   ],
+}
+function choosePdf(host: HTMLElement, name = 'invoice.pdf') {
+  const input = host.querySelector<HTMLInputElement>('input[type=file]')!
+  Object.defineProperty(input, 'files', { configurable: true, value: [new File(['test'], name, { type: 'application/pdf' })] })
+  input.dispatchEvent(new Event('change'))
 }
 const list: InvoicePage = { items: [pending], page: 1, pageSize: 20, total: 1, totalPages: 1, enabled: false }
 const response = (data: unknown, status = 200, error = '', code = '') => new Response(JSON.stringify({ success: status === 200, data, error, code }), {
@@ -115,22 +121,44 @@ it('handles a merged request while new applications are disabled, submitting the
   }
   input('dialog input', '  ')
   await nextTick()
-  expect(button('确认已开票并发送').disabled).toBe(true)
+  expect(button('确认开票并发送').disabled).toBe(true)
   input('dialog input', ' 0001122 ')
   await nextTick()
-  request.mockResolvedValueOnce(response({ id: pending.id, status: 'issued' }))
+  expect(button('确认开票并发送').disabled).toBe(true)
+  choosePdf(host, 'other.txt')
+  await nextTick()
+  expect(button('确认开票并发送').disabled).toBe(true)
+  choosePdf(host)
+  await nextTick()
+  request.mockResolvedValueOnce(response({ id: pending.id, status: 'issued', mailStatus: 'sent' }))
     .mockResolvedValueOnce(response({ ...list, items: [{ ...pending, status: 'issued', invoiceNo: '0001122' }] }))
-  button('确认已开票并发送').click()
-  button('确认已开票并发送').click()
+  button('确认开票并发送').click()
+  button('确认开票并发送').click()
   await settle()
   expect(request).toHaveBeenCalledTimes(3)
   expect(request).toHaveBeenNthCalledWith(2, '/api/invoices/request%2F1/issue',
-    expect.objectContaining({ method: 'POST', body: '{"invoiceNo":"0001122"}' }))
+    expect.objectContaining({ method: 'POST', body: expect.any(FormData) }))
+  const body = request.mock.calls[1]?.[1]?.body as FormData
+  expect(body.get('invoiceNo')).toBe('0001122')
+  expect((body.get('pdf') as File).name).toBe('invoice.pdf')
   expect(host.querySelector('dialog')).toBeNull()
   button('查看详情').click()
   await settle()
   expect(host.querySelector('dialog')?.textContent).toContain('0001122')
   expect(host.querySelector('dialog input')).toBeNull()
+  expect(button('重新发送邮件')).toBeUndefined()
+  expect(host.textContent).toContain('没有 PDF')
+  button('撤销开票').click()
+  await nextTick()
+  expect(button('确认撤销').disabled).toBe(true)
+  expect(host.textContent).toContain('不会在开票系统作废发票')
+  input('dialog textarea', ' 登记错误 ')
+  await nextTick()
+  request.mockResolvedValueOnce(response({ status: 'pending' }))
+  button('确认撤销').click()
+  await settle()
+  expect(request).toHaveBeenCalledWith('/api/invoices/request%2F1/revoke',
+    expect.objectContaining({ method: 'POST', body: '{"deliveryId":null,"mailAttempts":0,"reason":"登记错误"}' }))
 })
 
 it('keeps the drawer open for a duplicate invoice number', async () => {
@@ -139,12 +167,36 @@ it('keeps the drawer open for a duplicate invoice number', async () => {
   button('处理申请').click()
   await settle()
   input('dialog input', '0011')
+  choosePdf(host)
   await nextTick()
   request.mockResolvedValueOnce(response(null, 409, '此发票号码已登记', 'INVOICE_NUMBER_USED'))
-  button('确认已开票并发送').click()
+  button('确认开票并发送').click()
   await settle()
   expect(host.querySelector('dialog [role="alert"]')?.textContent).toContain('此发票号码已登记')
   expect(host.querySelector<HTMLInputElement>('dialog input')?.value).toBe('0011')
+})
+
+it('distinguishes mail failure and allows a confirmed resend only to the original address', async () => {
+  const { request, host, button, feedback, open } = await mountPage()
+  const item = { ...pending, status: 'issued', deliveryId: 'doc', mailStatus: 'failed', mailAttempts: 1, mailError: '请检查 SMTP 配置' }
+  request.mockResolvedValueOnce(response({ ...list, items: [item] }))
+  await open()
+  expect(host.textContent).toContain('邮件发送失败')
+  button('查看详情').click()
+  await nextTick()
+  expect(host.textContent).toContain(item.mailError)
+  button('重新发送邮件').click()
+  await nextTick()
+  expect(host.textContent).toContain(item.email)
+  expect(request).toHaveBeenCalledTimes(1)
+  request.mockResolvedValueOnce(response({ status: 'issued', mailStatus: 'sent' }))
+  button('确认重发').click()
+  button('确认重发').click()
+  await settle()
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request).toHaveBeenCalledWith('/api/invoices/request%2F1/resend',
+    expect.objectContaining({ method: 'POST', body: '{"deliveryId":"doc","mailAttempts":1}' }))
+  expect(feedback.toasts.at(-1)?.message).toBe('已重新发送发票邮件')
 })
 
 it('requires a rejection reason, preserves edits on failure and refreshes a stale request on conflict', async () => {

@@ -50,7 +50,7 @@ defineEmits<{ close: []; save: []; testSmtp: []; 'update:smtpTestEmail': [value:
       </section>
       <section class="form-section smtp-settings-section">
         <div class="smtp-section-heading">
-          <div><h3>邮件服务</h3><p>用于注册验证码、密码找回和系统通知。</p></div>
+          <div><h3>邮件服务</h3><p>用于注册验证码、密码找回、电子发票和系统通知。</p></div>
           <label class="smtp-secure-toggle"><input v-model="form.smtpSecure" type="checkbox" /><span>启用 SSL/TLS</span></label>
         </div>
         <div class="form-grid-v2 smtp-config-grid">
